@@ -1,0 +1,47 @@
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import "./styles.css";
+import { AuthProvider } from "./lib/auth";
+import { Guard } from "./components/ui";
+import { Home, SvsSchedule, Transfer, Login, Register, Account } from "./pages/public/Public";
+import { MemberSvs } from "./pages/member/Svs";
+import { GroupPage } from "./pages/leader/Group";
+import { Overview, Members, StateAlliances, Content, AuditHistory } from "./pages/admin/Admin";
+import { Roster, Groups, Capacity, Invitations, Cycles } from "./pages/admin/AdminTransfer";
+import { AdminSvs } from "./pages/admin/AdminSvs";
+import { OwnerPage } from "./pages/owner/Owner";
+
+const admin = (el: React.ReactNode) => <Guard need="admin">{el}</Guard>;
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <AuthProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/" element={<Home />} />
+          <Route path="/svs/schedule" element={<SvsSchedule />} />
+          <Route path="/transfer" element={<Transfer />} />
+          <Route path="/login" element={<Login />} />
+          <Route path="/register" element={<Register />} />
+          <Route path="/account" element={<Guard need="signedIn"><Account /></Guard>} />
+          <Route path="/svs" element={<Guard need="member"><MemberSvs /></Guard>} />
+          <Route path="/group" element={<Guard need="leader"><GroupPage /></Guard>} />
+          <Route path="/admin" element={admin(<Overview />)} />
+          <Route path="/admin/roster" element={admin(<Roster />)} />
+          <Route path="/admin/groups" element={admin(<Groups />)} />
+          <Route path="/admin/capacity" element={admin(<Capacity />)} />
+          <Route path="/admin/invitations" element={admin(<Invitations />)} />
+          <Route path="/admin/cycles" element={admin(<Cycles />)} />
+          <Route path="/admin/members" element={admin(<Members />)} />
+          <Route path="/admin/alliances" element={admin(<StateAlliances />)} />
+          <Route path="/admin/svs" element={admin(<AdminSvs />)} />
+          <Route path="/admin/content" element={admin(<Content />)} />
+          <Route path="/admin/audit" element={admin(<AuditHistory />)} />
+          <Route path="/owner" element={<Guard need="owner"><OwnerPage /></Guard>} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </BrowserRouter>
+    </AuthProvider>
+  </StrictMode>
+);

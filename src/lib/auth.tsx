@@ -1,0 +1,67 @@
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import type { Session } from "@supabase/supabase-js";
+import { supabase, rpc } from "./supabase";
+
+export type Profile = {
+  user_id: string; gamer_id: string; ingame_name: string; current_state: number | null;
+  alliance_id: string | null; requested_alliance_id: string | null; alliance_text: string | null;
+  account_class: "state_member" | "transfer_leader";
+  account_status: "pending" | "active" | "suspended" | "rejected" | "deactivated";
+  must_change_password: boolean; version: number;
+};
+
+type Auth = {
+  session: Session | null; profile: Profile | null; loading: boolean;
+  isOwner: boolean; isAdmin: boolean; isMember: boolean; isLeader: boolean;
+  loginDomain: string | null; refresh: () => Promise<void>;
+};
+
+const Ctx = createContext<Auth>(null as unknown as Auth);
+export const useAuth = () => useContext(Ctx);
+
+export type PublicConfig = { registration_open: boolean; login_domain: string | null; alliances: { id: string; tag: string; name: string }[] };
+export const getPublicConfig = () => rpc<PublicConfig>("core_public_config");
+
+/** Gamer ID -> the private login address (never shown, never emailed). */
+export const loginEmail = (gamerId: string, domain: string) => `${gamerId.trim()}@${domain}`;
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [session, setSession] = useState<Session | null>(null);
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [flags, setFlags] = useState({ isOwner: false, isAdmin: false, isLeader: false });
+  const [loginDomain, setLoginDomain] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async (s: Session | null) => {
+    if (!s) { setProfile(null); setFlags({ isOwner: false, isAdmin: false, isLeader: false }); return; }
+    const uid = s.user.id;
+    const { data: p } = await supabase.from("core_profiles").select("*").eq("user_id", uid).maybeSingle();
+    setProfile((p as Profile) ?? null);
+    const { data: adm } = await supabase.from("core_admins").select("status").eq("user_id", uid).maybeSingle();
+    // The Owner is not in core_admins; the Owner-only search succeeds only for the Owner.
+    let isOwner = false;
+    if (p) { const { error } = await supabase.rpc("core_list_admins"); isOwner = !error; }
+    const { count } = await supabase.from("transfer_group_leaders").select("group_id", { count: "exact", head: true })
+      .eq("user_id", uid).in("status", ["pending", "active"]);
+    const active = (p as Profile | null)?.account_status === "active";
+    setFlags({ isOwner, isAdmin: isOwner || (active && adm?.status === "active"),
+      isLeader: active && ((count ?? 0) > 0 || (p as Profile).account_class === "transfer_leader") });
+    if (isOwner || adm?.status === "active") supabase.rpc("core_touch_activity").then(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    getPublicConfig().then((c) => setLoginDomain(c.login_domain)).catch(() => undefined);
+    supabase.auth.getSession().then(async ({ data }) => { setSession(data.session); await load(data.session); setLoading(false); });
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => {
+      setSession(s); supabase.realtime.setAuth(s?.access_token ?? null); load(s);
+    });
+    return () => sub.subscription.unsubscribe();
+  }, [load]);
+
+  const isMember = profile?.account_class === "state_member" && profile.account_status === "active";
+  return (
+    <Ctx.Provider value={{ session, profile, loading, ...flags, isMember, loginDomain, refresh: () => load(session) }}>
+      {children}
+    </Ctx.Provider>
+  );
+}

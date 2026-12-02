@@ -1,0 +1,194 @@
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { NavLink } from "react-router-dom";
+import { supabase, rpc, errText, FUNCTIONS_URL } from "../../lib/supabase";
+import { Layout, ErrorLine, Stats, useReason, utc, Modal } from "../../components/ui";
+
+export function AdminShell({ children, wide }: { children: ReactNode; wide?: boolean }) {
+  const tabs: [string, string][] = [["/admin", "Overview"], ["/admin/roster", "Master Roster"], ["/admin/groups", "Groups"],
+    ["/admin/capacity", "Alliance Capacity"], ["/admin/invitations", "Invitations"], ["/admin/cycles", "Cycles & Settings"],
+    ["/admin/members", "Members"], ["/admin/alliances", "State Alliances"], ["/admin/svs", "SVS"], ["/admin/content", "Public Content"], ["/admin/audit", "Audit History"]];
+  return (
+    <Layout wide={wide}>
+      <div className="row" style={{ marginBottom: 10 }}>
+        {tabs.map(([to, l]) => <NavLink key={to} to={to} end className={({ isActive }) => isActive ? "badge b-status" : "badge"} style={{ textDecoration: "none" }}>{l}</NavLink>)}
+      </div>
+      {children}
+    </Layout>
+  );
+}
+
+export async function activeCycle(): Promise<{ id: string; name: string; code: string } | null> {
+  const { data } = await supabase.from("transfer_cycles").select("id,name,code,status").order("created_at", { ascending: false });
+  return (data?.find((c) => c.status === "active") ?? data?.[0] ?? null) as { id: string; name: string; code: string } | null;
+}
+
+export function Overview() {
+  const [cycle, setCycle] = useState<{ id: string; name: string } | null>(null);
+  const [s, setS] = useState<Record<string, unknown> | null>(null); const [err, setErr] = useState("");
+  const [pending, setPending] = useState(0);
+  useEffect(() => {
+    activeCycle().then((c) => { setCycle(c); if (c) rpc<Record<string, unknown>>("transfer_admin_summary", { p_cycle_id: c.id }).then(setS).catch((e) => setErr(errText(e))); });
+    supabase.from("core_profiles").select("user_id", { count: "exact", head: true }).eq("account_status", "pending").then(({ count }) => setPending(count ?? 0));
+  }, []);
+  return (
+    <AdminShell>
+      <h1>Overview</h1>
+      <p>{pending > 0 ? <b>{pending} website registration(s) waiting for approval.</b> : <span className="muted">No pending registrations.</span>}</p>
+      <h2>Transfer — {cycle?.name ?? "no cycle"}</h2>
+      <ErrorLine e={err} />
+      <Stats data={s} labels={[["total", "Total applicants"], ["individual", "Individual"], ["groups", "Groups"],
+        ["meets_power_cap_yes", "Meet power cap"], ["meets_power_cap_no", "Over power cap"], ["meets_power_cap_pending", "Power cap pending"],
+        ["power_reduction_required", "Power reduction required"], ["special_invite_required", "Special invite required"],
+        ["enough_passes_yes", "Enough passes"], ["enough_passes_no", "Missing passes"], ["enough_passes_pending", "Passes pending"],
+        ["approved", "Approved"], ["pending_review", "Pending"], ["waitlisted", "Waitlisted"], ["invitation_sent", "Invitations sent"],
+        ["completed", "Completed"], ["unassigned", "Unassigned"], ["remaining_capacity", "Remaining capacity"],
+        ["remaining_incoming", "Remaining incoming"], ["regular_invites_remaining", "Regular invites left"], ["special_invites_remaining", "Special invites left"]]} />
+    </AdminShell>
+  );
+}
+
+type P = { user_id: string; gamer_id: string; ingame_name: string; current_state: number | null; alliance_id: string | null;
+  requested_alliance_id: string | null; alliance_text: string | null; account_class: string; account_status: string; version: number; created_at: string };
+
+export function Members() {
+  const [rows, setRows] = useState<P[]>([]); const [al, setAl] = useState<{ id: string; tag: string; name: string }[]>([]);
+  const [q, setQ] = useState(""); const [err, setErr] = useState(""); const [temp, setTemp] = useState("");
+  const [approve, setApprove] = useState<{ p: P; alliance: string } | null>(null);
+  const reason = useReason();
+  const load = useCallback(async () => {
+    const r = await supabase.from("core_profiles").select("*").order("created_at", { ascending: false }); setRows((r.data as P[]) ?? []);
+    const a = await supabase.from("core_alliances").select("id,tag,name").order("tag"); setAl(a.data ?? []);
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const tag = (id: string | null) => al.find((a) => a.id === id)?.tag ?? "";
+  const run = (fn: string, args: Record<string, unknown>) => rpc(fn, args).then(load);
+  const resetPw = async (p: P) => {
+    const { data: s } = await supabase.auth.getSession();
+    const res = await fetch(`${FUNCTIONS_URL}/admin-reset-password`, { method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${s.session?.access_token}`, apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY },
+      body: JSON.stringify({ targetUserId: p.user_id }) });
+    const b = await res.json(); if (!res.ok) setErr(b.error); else setTemp(`${p.ingame_name}: ${b.temporaryPassword}`);
+  };
+  const shown = rows.filter((r) => !q || r.gamer_id.includes(q) || r.ingame_name.toLowerCase().includes(q.toLowerCase()));
+  return (
+    <AdminShell>
+      <h1>Members and accounts</h1>
+      <div className="toolbar"><input placeholder="Search Gamer ID or name" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+      <ErrorLine e={err} />{temp && <p className="ok">Temporary password (share privately, shown once): <b>{temp}</b></p>}
+      <table className="simple"><thead><tr><th>Name</th><th>Gamer ID</th><th>Type</th><th>Status</th><th>Alliance</th><th>Registered</th><th>Actions</th></tr></thead><tbody>
+        {shown.map((p) => (
+          <tr key={p.user_id}>
+            <td>{p.ingame_name}</td><td>{p.gamer_id}</td><td>{p.account_class === "state_member" ? "Member" : "Leader"}</td><td>{p.account_status}</td>
+            <td>{p.account_class === "state_member" ? (tag(p.alliance_id) || <span className="muted">requested {tag(p.requested_alliance_id) || "—"}</span>) : p.alliance_text}</td>
+            <td>{utc(p.created_at)}</td>
+            <td className="row">
+              {p.account_status === "pending" && <>
+                <button onClick={() => setApprove({ p, alliance: p.requested_alliance_id ?? "" })}>Approve</button>
+                <button className="danger" onClick={() => reason.ask(`Deny ${p.ingame_name}`, (r) => run("core_decide_member", { p_user_id: p.user_id, p_approve: false, p_expected_version: p.version, p_reason: r }))}>Deny</button></>}
+              {p.account_class === "state_member" && p.account_status === "active" &&
+                <select value="" onChange={(e) => { const v = e.target.value; reason.ask(`Change verified alliance of ${p.ingame_name}`, (r) => run("core_set_member_alliance", { p_user_id: p.user_id, p_alliance_id: v || null, p_expected_version: p.version, p_reason: r })); }}>
+                  <option value="">Set alliance…</option>{al.map((a) => <option key={a.id} value={a.id}>{a.tag}</option>)}</select>}
+              {p.account_status === "active" && <button className="secondary" onClick={() => reason.ask(`Suspend ${p.ingame_name}`, (r) => run("core_set_account_status", { p_user_id: p.user_id, p_status: "suspended", p_expected_version: p.version, p_reason: r }))}>Suspend</button>}
+              {p.account_status === "suspended" && <button className="secondary" onClick={() => reason.ask(`Reactivate ${p.ingame_name}`, (r) => run("core_set_account_status", { p_user_id: p.user_id, p_status: "active", p_expected_version: p.version, p_reason: r }))}>Reactivate</button>}
+              {p.account_class === "transfer_leader" && <button className="secondary" onClick={() => reason.ask(`Make ${p.ingame_name} a State 3915 member (needs approval)`, (r) => run("core_reclassify_account", { p_user_id: p.user_id, p_class: "state_member", p_expected_version: p.version, p_reason: r }))}>Make member</button>}
+              <button className="secondary" onClick={() => { if (confirm(`Reset the password of ${p.ingame_name}?`)) resetPw(p); }}>Reset password</button>
+            </td>
+          </tr>))}
+      </tbody></table>
+      {approve && <Modal title={`Approve ${approve.p.ingame_name}`} onClose={() => setApprove(null)}>
+        <label>Verified alliance<select value={approve.alliance} onChange={(e) => setApprove({ ...approve, alliance: e.target.value })}>
+          <option value="">None yet</option>{al.map((a) => <option key={a.id} value={a.id}>[{a.tag}] {a.name}</option>)}</select></label>
+        <button style={{ marginTop: 8 }} onClick={async () => { try { await run("core_decide_member", { p_user_id: approve.p.user_id, p_approve: true, p_expected_version: approve.p.version, p_alliance_id: approve.alliance || null }); setApprove(null); } catch (e) { setErr(errText(e)); setApprove(null); } }}>Approve</button>
+      </Modal>}
+      {reason.node}
+    </AdminShell>
+  );
+}
+
+export function StateAlliances() {
+  const [rows, setRows] = useState<{ id: string; tag: string; name: string; active: boolean; version: number }[]>([]);
+  const [f, setF] = useState({ tag: "", name: "" }); const [err, setErr] = useState("");
+  const load = useCallback(() => supabase.from("core_alliances").select("*").order("tag").then(({ data }) => setRows(data ?? [])), []);
+  useEffect(() => { load(); }, [load]);
+  return (
+    <AdminShell>
+      <h1>State 3915 alliances</h1>
+      <div className="row card">
+        <input placeholder="Tag" value={f.tag} onChange={(e) => setF({ ...f, tag: e.target.value })} />
+        <input placeholder="Name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
+        <button onClick={async () => { const { error } = await supabase.from("core_alliances").insert(f); if (error) setErr(error.message); else { setF({ tag: "", name: "" }); load(); } }}>Add</button>
+      </div>
+      <ErrorLine e={err} />
+      <table className="simple"><thead><tr><th>Tag</th><th>Name</th><th>Active</th></tr></thead><tbody>
+        {rows.map((r) => <tr key={r.id}><td>{r.tag}</td><td>{r.name}</td><td>
+          <input type="checkbox" checked={r.active} onChange={async (e) => { const { error } = await supabase.from("core_alliances").update({ active: e.target.checked, version: r.version }).eq("id", r.id); if (error) setErr(error.message); load(); }} /></td></tr>)}
+      </tbody></table>
+    </AdminShell>
+  );
+}
+
+export function Content() {
+  const [page, setPage] = useState<{ slug: string; title: string; body: string; published: boolean; version: number } | null>(null);
+  const [news, setNews] = useState<{ id: string; title: string; body: string; published: boolean; version: number }[]>([]);
+  const [n, setN] = useState({ title: "", body: "" }); const [msg, setMsg] = useState("");
+  const load = useCallback(async () => {
+    setPage((await supabase.from("core_public_pages").select("*").eq("slug", "state-info").maybeSingle()).data);
+    setNews((await supabase.from("core_announcements").select("*").order("created_at", { ascending: false })).data ?? []);
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const out = (e: { message: string } | null) => { setMsg(e ? e.message : "Saved"); load(); };
+  return (
+    <AdminShell>
+      <h1>Public content</h1>
+      {page && <div className="card">
+        <h2>State information page</h2>
+        <label>Title<input value={page.title} onChange={(e) => setPage({ ...page, title: e.target.value })} /></label>
+        <label>Text<textarea rows={8} value={page.body} onChange={(e) => setPage({ ...page, body: e.target.value })} /></label>
+        <label className="row" style={{ flexDirection: "row" }}><input type="checkbox" checked={page.published} onChange={(e) => setPage({ ...page, published: e.target.checked })} /> Published</label>
+        <button onClick={async () => out((await supabase.from("core_public_pages").update({ title: page.title, body: page.body, published: page.published, version: page.version }).eq("slug", page.slug)).error)}>Save</button>
+      </div>}
+      <div className="card">
+        <h2>New announcement</h2>
+        <label>Title<input value={n.title} onChange={(e) => setN({ ...n, title: e.target.value })} /></label>
+        <label>Text<textarea value={n.body} onChange={(e) => setN({ ...n, body: e.target.value })} /></label>
+        <button onClick={async () => { out((await supabase.from("core_announcements").insert({ ...n, published: true, published_at: new Date().toISOString() })).error); setN({ title: "", body: "" }); }}>Publish</button>
+      </div>
+      {msg && <p className={msg === "Saved" ? "ok" : "err"}>{msg}</p>}
+      <table className="simple"><thead><tr><th>Title</th><th>Published</th></tr></thead><tbody>
+        {news.map((a) => <tr key={a.id}><td>{a.title}</td><td><input type="checkbox" checked={a.published}
+          onChange={async (e) => out((await supabase.from("core_announcements").update({ published: e.target.checked, published_at: e.target.checked ? new Date().toISOString() : null, version: a.version }).eq("id", a.id)).error)} /></td></tr>)}
+      </tbody></table>
+    </AdminShell>
+  );
+}
+
+type Audit = { id: number; occurred_at: string; module: string; actor_role: string; actor_user_id: string | null; entity_type: string;
+  entity_id: string | null; action: string; field: string | null; old_value: unknown; new_value: unknown; reason: string | null; affected_user_id: string | null };
+
+export function AuditHistory({ actor }: { actor?: string }) {
+  const [rows, setRows] = useState<Audit[]>([]); const [names, setNames] = useState<Record<string, string>>({});
+  const [mod, setMod] = useState(""); const [action, setAction] = useState("");
+  useEffect(() => {
+    let q = supabase.from("core_audit_log").select("*").order("id", { ascending: false }).limit(500);
+    if (mod) q = q.eq("module", mod); if (action) q = q.eq("action", action); if (actor) q = q.eq("actor_user_id", actor);
+    q.then(({ data }) => setRows((data as Audit[]) ?? []));
+    supabase.from("core_profiles").select("user_id,ingame_name").then(({ data }) => setNames(Object.fromEntries((data ?? []).map((p) => [p.user_id, p.ingame_name]))));
+  }, [mod, action, actor]);
+  const body = (
+    <>
+      {!actor && <h1>Audit history</h1>}
+      <div className="toolbar">
+        <select value={mod} onChange={(e) => setMod(e.target.value)}><option value="">All modules</option><option value="core">Core</option><option value="transfer">Transfer</option><option value="svs">SVS</option></select>
+        <input placeholder="Action (e.g. status_change)" value={action} onChange={(e) => setAction(e.target.value)} />
+        <span className="muted">Latest 500 entries</span>
+      </div>
+      <div style={{ overflow: "auto" }}><table className="simple"><thead><tr><th>Time (UTC)</th><th>Who</th><th>Module</th><th>What</th><th>Field</th><th>Old</th><th>New</th><th>Affected player</th><th>Reason</th></tr></thead><tbody>
+        {rows.map((r) => <tr key={r.id}><td>{utc(r.occurred_at)}</td><td>{r.actor_user_id ? names[r.actor_user_id] ?? r.actor_role : "system"} <span className="muted">({r.actor_role})</span></td>
+          <td>{r.module}</td><td>{r.action} {r.entity_type}</td><td>{r.field}</td>
+          <td>{r.old_value === null ? "" : JSON.stringify(r.old_value).slice(0, 80)}</td><td>{r.new_value === null ? "" : JSON.stringify(r.new_value).slice(0, 80)}</td>
+          <td>{r.affected_user_id ? names[r.affected_user_id] ?? "" : ""}</td><td>{r.reason}</td></tr>)}
+      </tbody></table></div>
+    </>
+  );
+  return actor ? body : <AdminShell wide>{body}</AdminShell>;
+}
