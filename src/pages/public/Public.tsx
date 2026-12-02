@@ -14,12 +14,32 @@ export function Home() {
   }, []);
   return (
     <Layout>
-      <h1>{page?.title ?? "State 3915"}</h1>
-      {page?.body && <div className="card" style={{ whiteSpace: "pre-wrap" }}>{page.body}</div>}
+      <div className="ops-hero">
+        <div className="ops-hero-scene" style={{ ["--art" as string]: "url('/art/hero.jpg')" }}><span className="snowfall" /><span className="vignette" /></div>
+        <div className="ops-hero-content">
+          <span className="ops-hero-bar" />
+          <div>
+            <div className="ops-hero-eyebrow">WHITEOUT SURVIVAL · STATE OPERATIONS</div>
+            <h1 className="ops-hero-title">{(page?.title ?? "State 3915").toUpperCase()}</h1>
+            {page?.body && <p className="ops-hero-desc" style={{ whiteSpace: "pre-wrap" }}>{page.body}</p>}
+          </div>
+          <div className="ops-hero-strap">"UNITED WE ENDURE THE FROST"</div>
+        </div>
+      </div>
+      <div className="home-cards">
+        {([["/svs/schedule", "#ff2e92", "01", "SVS Schedule", "State vs State events, preparation and battle days.", "svs_prep"],
+           ["/transfer", "#22d3ee", "02", "Transfer", "Transfer information and applications for State 3915.", "rookie_off"],
+           ["/svs", "#ffb020", "03", "My SVS", "Enter and review your alliance's SVS scores.", "championship"]] as const).map(([to, c, n, t, d, art]) => (
+          <Link key={to} to={to} className="card op-card clickable" style={{ ["--accent" as string]: c, ["--art" as string]: `url('/art/${art}.jpg')` }}>
+            <div className="op-card-top"><span className="op-card-num">{n}</span><span className="op-card-arrow">›</span></div>
+            <div className="op-card-body"><h3>{t}</h3><p>{d}</p></div>
+          </Link>
+        ))}
+      </div>
       <h2>Announcements</h2>
       {news.length === 0 && <p className="muted">No announcements yet.</p>}
       {news.map((n) => (
-        <div key={n.id} className="card"><b>{n.title}</b> <span className="muted">{utc(n.published_at)}</span>
+        <div key={n.id} className="card news-item"><b>{n.title}</b> <span className="muted">{utc(n.published_at)}</span>
           <div style={{ whiteSpace: "pre-wrap", marginTop: 6 }}>{n.body}</div></div>
       ))}
     </Layout>

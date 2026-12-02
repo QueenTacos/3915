@@ -9,8 +9,9 @@ export function AdminShell({ children, wide }: { children: ReactNode; wide?: boo
     ["/admin/members", "Members"], ["/admin/alliances", "State Alliances"], ["/admin/svs", "SVS"], ["/admin/content", "Public Content"], ["/admin/audit", "Audit History"]];
   return (
     <Layout wide={wide}>
-      <div className="row" style={{ marginBottom: 10 }}>
-        {tabs.map(([to, l]) => <NavLink key={to} to={to} end className={({ isActive }) => isActive ? "badge b-status" : "badge"} style={{ textDecoration: "none" }}>{l}</NavLink>)}
+      <div className="eyebrow">// STATE ADMINISTRATION</div>
+      <div className="admin-tabs">
+        {tabs.map(([to, l]) => <NavLink key={to} to={to} end>{l.toUpperCase()}</NavLink>)}
       </div>
       {children}
     </Layout>

@@ -1,34 +1,53 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, Navigate, Link } from "react-router-dom";
 import { useAuth } from "../lib/auth";
 import { supabase } from "../lib/supabase";
 
+function Clock() {
+  const [now, setNow] = useState(new Date());
+  useEffect(() => { const t = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(t); }, []);
+  const iso = now.toISOString();
+  return <div className="clock">{iso.slice(11, 19)} <span className="tz">UTC</span><span className="date">{iso.slice(0, 10)}</span></div>;
+}
+
 export function Layout({ children, wide }: { children: ReactNode; wide?: boolean }) {
   const { session, profile, isAdmin, isOwner, isMember, isLeader } = useAuth();
+  const links: [string, string, string][] = [["/", "◆", "Home"], ["/svs/schedule", "▶", "SVS"], ["/transfer", "⇄", "Transfer"]];
+  if (isMember) links.push(["/svs", "◈", "My SVS"]);
+  if (isLeader) links.push(["/group", "⚑", "Group"]);
+  if (isAdmin) links.push(["/admin", "⚙", "Admin"]);
+  if (isOwner) links.push(["/owner", "♛", "Owner"]);
   return (
     <>
-      <div className="devbar">State 3915 website — development mode</div>
-      <header className="top">
-        <Link className="brand" to="/">State 3915</Link>
-        <nav>
-          <NavLink to="/" end>Home</NavLink>
-          <NavLink to="/svs/schedule">SVS Schedule</NavLink>
-          <NavLink to="/transfer">Transfer</NavLink>
-          {isMember && <NavLink to="/svs">My SVS</NavLink>}
-          {isLeader && <NavLink to="/group">My Group</NavLink>}
-          {isAdmin && <NavLink to="/admin">Admin</NavLink>}
-          {isOwner && <NavLink to="/owner">Owner</NavLink>}
-        </nav>
-        {session ? (
-          <span className="row">
-            <Link to="/account" style={{ color: "#fff" }}>{profile?.ingame_name ?? "Account"}</Link>
-            <button className="secondary" onClick={() => supabase.auth.signOut()}>Sign out</button>
-          </span>
-        ) : (
-          <span className="row"><Link to="/login" style={{ color: "#fff" }}>Sign in</Link><Link to="/register" style={{ color: "#fff" }}>Register</Link></span>
-        )}
-      </header>
+      <div className="devbar">STATE 3915 · DEVELOPMENT MODE</div>
+      <div className="topbar">
+        <div className="topbar-group">
+          <Link to="/" className="brand">
+            <span className="brand-mark" />
+            <span className="brand-text">
+              <span><span className="name">STATE-3915</span></span>
+              <span className="brand-sub">STATE OPERATIONS HUB</span>
+            </span>
+          </Link>
+          {isAdmin && <Link to="/admin" className="admin-chip">⚙ ADMIN<span className="sub">{isOwner ? "OWNER" : "OPERATOR"}</span></Link>}
+          <nav className="nav-links">{links.map(([to, , l]) => <NavLink key={to} to={to} end={to === "/" || to === "/svs"}>{l.toUpperCase()}</NavLink>)}</nav>
+        </div>
+        <Clock />
+        <div className="topbar-group">
+          {session ? (
+            <div className="who">
+              <Link to="/account" className="user-chip">◇ {profile?.ingame_name ?? "ACCOUNT"}</Link>
+              <button onClick={() => supabase.auth.signOut()}>SIGN OUT</button>
+            </div>
+          ) : (
+            <div className="who"><Link to="/login" className="signin">◇ SIGN IN</Link></div>
+          )}
+        </div>
+      </div>
       <main className={wide ? "wide" : ""}>{children}</main>
+      <nav className="bottom-nav">
+        {links.map(([to, ico, l]) => <NavLink key={to} to={to} end={to === "/" || to === "/svs"}><span className="ico">{ico}</span><br />{l}</NavLink>)}
+      </nav>
     </>
   );
 }
