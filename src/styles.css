@@ -123,3 +123,12 @@ table.simple tr:hover td{ background:rgba(124,58,237,.06); }
   .home-cards .op-card{ min-height:150px; }
   .ops-hero-title{ font-size:26px; }
 }
+/* 3929 component buttons keep their own look (no gradient/glow) */
+.tabs button, .day-tabs button, .toggle-grid button, .pill-toggle button{ box-shadow:none; filter:none; font-weight:600; }
+.tabs button{ background:none; border:none; border-bottom:2px solid transparent; color:var(--text-dim); padding:8px 2px; border-radius:0; }
+.tabs button.active{ color:var(--accent-purple); border-color:var(--accent-purple); }
+.tabs{ display:flex; gap:18px; border-bottom:1px solid var(--border); }
+.toggle-grid button.on{ background:rgba(139,110,240,0.15); border-color:var(--accent-purple); color:#d8c7ff; }
+label.row{ flex-direction:row; align-items:center; gap:8px; }
+.field label .rate{ display:block; text-transform:none; letter-spacing:0; font-size:10px; margin-top:2px; }
+fieldset:disabled{ opacity:.75; }

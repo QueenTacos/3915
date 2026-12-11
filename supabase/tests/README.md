@@ -10,4 +10,5 @@ three migrations, and run the security and concurrency tests.
 5. bash supabase/tests/concurrency_tests.sh   (expects socket /tmp, port 54329)
 6. select * from test.results where not passed;   -- expect zero rows
 
-Result on 2026-12-02 (Revision 5): 179 passed, 0 failed (security + concurrency).
+Result on 2026-12-11 (SVS Phase 1): 233 passed, 0 failed (security + concurrency + svs_phase1_tests.sql).
+7. psql -f supabase/tests/svs_phase1_tests.sql after step 5.
