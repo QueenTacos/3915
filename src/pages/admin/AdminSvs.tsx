@@ -17,7 +17,7 @@ export function AdminSvs() {
   const [tick, setTick] = useState(0); const settings = useStateSettings(tick);
   const [alliances, setAlliances] = useState<{ id: string; tag: string }[]>([]);
   const [subs, setSubs] = useState<SubRow[]>([]); const [sigs, setSigs] = useState<SigRow[]>([]); const [editBag, setEditBag] = useState("");
-  const [members, setMembers] = useState<{ user_id: string; ingame_name: string; gamer_id: string }[]>([]);
+  const [members, setMembers] = useState<{ user_id: string; ingame_name: string; gamer_id: string; alliance_id: string | null }[]>([]);
   const [player, setPlayer] = useState("");
   const [note, setNote] = useState<{ note: string; version: number } | null>(null);
   const [board, setBoard] = useState<{ score_id: string; user_id: string; ingame_name: string; alliance_tag: string | null; day_number: number; points: number; version: number }[]>([]);
@@ -29,7 +29,7 @@ export function AdminSvs() {
     const e = ((await supabase.from("svs_events").select("*").order("prep_starts_at", { ascending: false })).data as Ev[]) ?? [];
     setEvents(e); if (!ev && e[0]) setEv(e[0].id);
     setAlliances((await supabase.from("core_alliances").select("id,tag").order("tag")).data ?? []);
-    setMembers((await supabase.from("core_profiles").select("user_id,ingame_name,gamer_id").eq("account_class", "state_member").eq("account_status", "active").order("ingame_name")).data ?? []);
+    setMembers((await supabase.from("core_profiles").select("user_id,ingame_name,gamer_id,alliance_id").eq("account_class", "state_member").eq("account_status", "active").order("ingame_name")).data ?? []);
   }, [ev]);
   useEffect(() => { load(); }, [load]);
   const loadPlayer = useCallback(async () => {
@@ -43,6 +43,7 @@ export function AdminSvs() {
   }, [player, ev]);
   useEffect(() => { loadPlayer(); }, [loadPlayer]);
   const schedMembers = useMemo(() => members.map((m) => ({ id: m.user_id, name: m.ingame_name })), [members]);
+  const allianceOf = useMemo(() => Object.fromEntries(members.map((m) => [m.user_id, alliances.find((a) => a.id === m.alliance_id)?.tag ?? ""]).filter(([, t]) => t)), [members, alliances]);
   const schedSubs = useMemo(() => Object.fromEntries(subs.filter((x) => x.submitted).map((x) => [x.user_id, x.submitted!])), [subs]);
   const [st, setSt] = useState({ n: "", f: "", b: "" });
   useEffect(() => { if (settings) setSt({ n: String(settings.state_number), f: settings.max_furnace_level, b: settings.max_troop_building_level }); }, [settings]);
@@ -106,7 +107,7 @@ export function AdminSvs() {
       {cur && <>
         <h2>Position appointments — {cur.title}</h2>
         <AdminSchedule eventId={cur.id} open={cur.status === "scheduled" || cur.status === "active"}
-          members={schedMembers} subs={schedSubs} />
+          members={schedMembers} subs={schedSubs} allianceOf={allianceOf} stateNumber={settings?.state_number ?? 3915} />
       </>}
       {editBag && cur && <Modal title={`Bag — ${members.find((m) => m.user_id === editBag)?.ingame_name ?? ""}`} onClose={() => setEditBag("")}>
         <BagWizard eventId={cur.id} userId={editBag} open={false} adminEdit onDone={() => { setEditBag(""); loadPlayer(); }} />

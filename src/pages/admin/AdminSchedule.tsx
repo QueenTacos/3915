@@ -1,6 +1,7 @@
 // SVS position appointments — administrator schedule (State 3929 SCHEDULE tab).
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase, rpc, errText } from "../../lib/supabase";
+import { ExportDay } from "./ExportDay";
 import { SCHEDULE_DAYS, fmtNum, type BagDoc } from "../../lib/svsBag";
 import {
   availableMembersForSlot, manualAssignMember, optimizeScheduleForDay, pointsForMemberOnDay, resetScheduleForDay,
@@ -9,7 +10,8 @@ import {
 
 type DayRow = { day: string; published: boolean; version: number };
 
-export function AdminSchedule({ eventId, open, members, subs }: { eventId: string; open: boolean; members: SlotMember[]; subs: Record<string, BagDoc> }) {
+export function AdminSchedule({ eventId, open, members, subs, allianceOf, stateNumber }: { eventId: string; open: boolean; members: SlotMember[]; subs: Record<string, BagDoc>; allianceOf: Record<string, string>; stateNumber: number }) {
+  const [exporting, setExporting] = useState(false); const [exportMsg, setExportMsg] = useState("");
   const [day, setDay] = useState(SCHEDULE_DAYS[0]);
   const [schedule, setSchedule] = useState<Schedule | null>(null); const [days, setDays] = useState<DayRow[]>([]);
   const [err, setErr] = useState(""); const [unsaved, setUnsaved] = useState(false); const [busy, setBusy] = useState(false);
@@ -62,12 +64,15 @@ export function AdminSchedule({ eventId, open, members, subs }: { eventId: strin
         <div className="row">
           <button disabled={ro || busy || unsaved} onClick={() => commit(optimizeScheduleForDay(ctx, day))}>⚡ OPTIMIZE THIS DAY</button>
           <button className="secondary" disabled={ro || busy || unsaved} onClick={() => commit(resetScheduleForDay(ctx, day))}>RESET THIS DAY</button>
+          <button className="secondary" onClick={() => { if (!isPublished) setExportMsg("This day must be published before exporting"); else { setExportMsg(""); setExporting(true); } }}>EXPORT DAY</button>
         </div>
       </div>
       <p className="muted" style={{ fontSize: 11 }}>OPTIMIZE fills every open slot with whoever's signed-up availability maximizes total points — it never touches or reassigns a slot you picked manually. RESET clears every slot except the ones you picked manually. Any change returns the day to draft until you publish it again.</p>
+      {exportMsg && <p className="err">{exportMsg}</p>}
       {err && <p className="err">{err}</p>}
       {unsaved && <div className="row" style={{ marginBottom: 8 }}><button className="secondary" onClick={() => commit(schedule)}>RETRY SAVE</button><button className="secondary" onClick={load}>LOAD LATEST SCHEDULE</button></div>}
-      <div className="day-tabs">{SCHEDULE_DAYS.map((d) => <button key={d} className={d === day ? "active" : ""} onClick={() => setDay(d)}>{d.toUpperCase()}{days.find((x) => x.day === d)?.published ? " ●" : ""}</button>)}</div>
+      {exporting && <ExportDay day={day} slots={slots} allianceOf={allianceOf} stateNumber={stateNumber} onClose={() => setExporting(false)} />}
+      <div className="day-tabs">{SCHEDULE_DAYS.map((d) => <button key={d} className={d === day ? "active" : ""} onClick={() => { setDay(d); setExportMsg(""); }}>{d.toUpperCase()}{days.find((x) => x.day === d)?.published ? " ●" : ""}</button>)}</div>
       <div className="fill-status" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
         <span>{filled} / {slots.length} SLOTS FILLED · {fmtNum(scheduledPoints)} SCHEDULED PTS · PROVISIONAL</span>
         <span className="row">

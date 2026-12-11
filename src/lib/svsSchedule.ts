@@ -212,3 +212,38 @@ export function scheduleFromRows(rows: ApptRow[], members: SlotMember[]): Schedu
   return s;
 }
 export const dayToRows = (slots: Slot[]) => slots.map((s, i) => (s.member ? { slot: i, user_id: s.member.id, manual: s.manual } : null)).filter(Boolean);
+
+// --- Export Day (3929 export modal) -----------------------------------------------
+// State 3915 change (approved): no Game IDs (they are login usernames here) and
+// no points — lines are "time - [TAG]name", headings carry the day and UTC.
+export const EXPORT_MAX_ENTRIES_PER_BLOCK = 10;
+export type ExportRange = "full" | "first" | "second";
+export type ExportEntry = { time: string; alliance: string; name: string };
+export function exportDayAlliances(slots: Slot[], allianceOf: Record<string, string>) {
+  const tags = new Set<string>();
+  slots.forEach((s) => { if (s.member && allianceOf[s.member.id]) tags.add(allianceOf[s.member.id]); });
+  return Array.from(tags).sort();
+}
+export function exportFilteredEntries(slots: Slot[], allianceOf: Record<string, string>, range: ExportRange, alliance: string): ExportEntry[] {
+  const rangeSlots = range === "first" ? slots.slice(0, 24) : range === "second" ? slots.slice(24, 48) : slots;
+  return rangeSlots.filter((s) => s.member)
+    .map((s) => ({ time: s.time, alliance: allianceOf[s.member!.id] || "—", name: s.member!.name }))
+    .filter((r) => !alliance || r.alliance === alliance)
+    .sort((a, b) => a.time.localeCompare(b.time));
+}
+export function chunkEntries<T>(entries: T[], maxEntries = EXPORT_MAX_ENTRIES_PER_BLOCK) {
+  const groups: T[][] = [];
+  for (let i = 0; i < entries.length; i += maxEntries) groups.push(entries.slice(i, i + maxEntries));
+  return groups;
+}
+export const formatExportEntry = (e: ExportEntry) => `${e.time} - [${e.alliance}]${e.name}`;
+export function exportBlocks(day: string, entries: ExportEntry[], alliance: string) {
+  const groups = chunkEntries(entries);
+  const headingBase = alliance ? `${day} — ${alliance} Buffs (UTC)` : `${day} — State Buff Schedule (UTC)`;
+  if (!groups.length) return [{ heading: headingBase, lines: [] as string[], text: headingBase }];
+  return groups.map((group, i) => {
+    const heading = groups.length > 1 ? `${headingBase} (${i + 1}/${groups.length})` : headingBase;
+    const lines = group.map(formatExportEntry);
+    return { heading, lines, text: [heading, ...lines].join("\n") };
+  });
+}
