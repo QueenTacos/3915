@@ -1,3 +1,277 @@
-State 3915 — local test results, 2026-12-11T18:03Z (isolated local Postgres 16; no live database)
+State 3915 — local test results, 2026-12-11T18:04Z (isolated local Postgres 16; no live database)
 
+PASS | OWN1 Sign-up with the Owner's Gamer ID refused before Owner setup | Registration is currently closed.
+PASS | OWN2 Test domains (.invalid) refused as login domain | new row for relation "core_site_settings" violates check constraint "core_site_settings_login_domain_check"
+PASS | OWN2 example.com refused as login domain | new row for relation "core_site_settings" violates check constraint "core_site_settings_login_domain_check"
+PASS | OWN3 Owner setup requires the login domain | Set the login domain first: select private.set_login_domain('your-domain');
+PASS | OWN4 Owner setup refuses when any other login exists | Expected exactly one login (the Owner's); found 2. Stop and investigate.
+PASS | OWN5 Owner setup refuses a Gamer ID that does not match the login | That login's address does not match the Gamer ID and login domain.
+PASS | OWN6 Owner setup requires a confirmed login | Create the login with "Auto Confirm User" on.
+PASS | Dashboard-created login gets no automatic profile | 
+PASS | OWN7 Owner established | 
+PASS | OWN8 Owner setup works only once | The Owner is already established.
+PASS | OWN9 After setup, logins without registration details are refused | Accounts must be created through the State 3915 registration page.
+PASS | OWN10 Registration stays closed after Owner setup until the Owner opens it | Registration is currently closed.
+PASS | OWN11 Login domain locked once accounts exist | The login domain cannot change once accounts exist.
+PASS | OWN12 Owner setup function not callable from the website | permission denied for function initialize_owner
+PASS | REC1 Recovery not callable from the website, even by the Owner | permission denied for function owner_recovery
+PASS | REC2 Recovery not callable with the service-role key | permission denied for function owner_recovery
+PASS | ACC1 Member registration starts pending | 
+PASS | ACC2 Leader registration: active leader account, not a member | 
+PASS | ACC3 Transfer-applicant accounts no longer exist | Choose State 3915 member or transfer group leader.
+PASS | ACC4 Login must match Gamer ID | Login does not match the Gamer ID.
+PASS | ACC5 Duplicate Gamer ID refused | duplicate key value violates unique constraint "users_email_key"
+PASS | OWN13 Owner's Gamer ID cannot be registered again | duplicate key value violates unique constraint "users_email_key"
+PASS | ACC6 Extra sign-up metadata (status, owner, alliance) is ignored; chosen alliance is only a request | 
+PASS | A0 Leaders cannot be appointed admins | Only an approved, active State 3915 member can be appointed.
+PASS | A1 Site admin approves a member | 
+PASS | A2 Appointed admin has full administrative access (no toggles) | 
+PASS | O1 Admin cannot suspend the Owner | Only the Owner can do this.
+PASS | O2 Admin cannot suspend another admin | Only the Owner can do this.
+PASS | O3 Admin cannot remove another admin | Only the Owner can do this.
+PASS | O4 Admin cannot appoint admins | Only the Owner can do this.
+PASS | O5 Admin cannot change own admin status | Only the Owner can do this.
+PASS | O6 Admin cannot suspend another admin's account | This account is protected. Only the Owner can act on administrators.
+PASS | O7 Admin cannot suspend the Owner's account | This account is protected. Only the Owner can act on administrators.
+PASS | O8 Admin cannot edit another admin's profile | This account is protected. Only the Owner can act on administrators.
+PASS | O9 Admin cannot change another admin's alliance | This account is protected. Only the Owner can act on administrators.
+PASS | O10 Admin cannot use the Owner's account search | Only the Owner can do this.
+PASS | O11 Admin cannot touch the Owner record | permission denied for table core_owner
+PASS | O12 Admin sees only their own admin record | 
+PASS | O13 Admin cannot reset the Owner's password | This account is protected. Only the Owner can reset an administrator's password.
+PASS | O14 Admin cannot reset another admin's password | This account is protected. Only the Owner can reset an administrator's password.
+PASS | O15 Admin can reset a member's password | 
+PASS | O16 Owner can reset an admin's password | 
+PASS | O17 Nobody resets the Owner's password through the website | This account is protected. Only the Owner can reset an administrator's password.
+PASS | O18 Owner record immutable even for the database owner role | The Owner record cannot be changed or removed.
+PASS | A3 Owner suspends an admin | 
+PASS | A4 Suspended admin loses access on the next request | 
+PASS | A5 Owner reinstates the admin | 
+PASS | A6 Reinstated admin has full access again | 
+PASS | A7 Admins cannot read admin-management history | 
+PASS | A8 Admins can read operational audit history | 
+PASS | M1 Member cannot change own alliance | permission denied for table core_profiles
+PASS | M2 Member can change own in-game name | 
+PASS | M3 Stale version refused | conflict: this record was changed by someone else; reload and try again
+PASS | M4 Member sees only own profile | 
+PASS | P1 Visitors see published announcements only | 
+PASS | P2 Visitors see public state information | 
+PASS | P3 Visitors see the SVS schedule and dates | 
+PASS | P4 Visitors cannot read SVS scores | permission denied for table svs_scores
+PASS | P5 Visitors cannot read alliance score information | permission denied for view svs_alliance_totals
+PASS | P6 Visitors cannot read bag information | permission denied for table svs_bag_items
+PASS | P7 Visitors cannot read projected points | permission denied for function svs_projected_points
+PASS | P8 Visitors cannot read player information | permission denied for table core_profiles
+PASS | P9 Visitors cannot read the transfer roster | permission denied for table transfer_applications
+PASS | P10 Visitors cannot read notes | permission denied for table transfer_admin_notes
+PASS | P11 Visitors cannot reach dashboards | permission denied for function transfer_admin_summary
+PASS | P12 Visitors cannot call the submission function directly (Edge Function only) | permission denied for function transfer_svc_submit_application
+PASS | P13 No public editing of applications | permission denied for table transfer_applications
+PASS | L1 Leader cannot approve own group | Only administrators can do this.
+PASS | L2 Pending leader has no roster access | 
+PASS | T1 Public application accepted without an account; reference DEC26-0001 | 
+PASS | T2 Group link application joins the group | 
+PASS | T3 Confirmation includes the UTC submission time | 
+PASS | T4 Duplicate Player ID in the cycle refused (applicant told to contact an admin or leader) | An application for this Player ID already exists in this transfer cycle. To change it, contact a State 3915 administrator or your group leader.
+PASS | T5 Eligibility cannot be submitted (calculated only) | Unexpected fields in the application.
+PASS | T6 Status cannot be submitted | Unexpected fields in the application.
+PASS | T7 Missing required fields refused | In-Game Name, Player ID, Power, passes owned and passes required are required
+PASS | T8 Invalid group link refused | This group application link is not valid or has been replaced.
+PASS | T9 Per-connection rate limit (5 per hour) enforced in the database | Too many applications from this connection. Please try again later.
+PASS | T10 Public submissions created no accounts | 
+PASS | T11 Submission source recorded | 
+PASS | T11 Submission source recorded per application | 
+PASS | T12 Default status is Submitted | 
+PASS | T13 Overall rate limit enforced | The application form is busy. Please try again in a few minutes.
+PASS | E1 90M under 100M cap = Yes; 3 passes of 2 = Yes | 
+PASS | E2 120M over cap = No; 1 pass of 2 = No | 
+PASS | E3 Exactly enough passes = Yes | 
+PASS | E4 Missing passes information = Pending | 
+PASS | E5 Raising the cap recalculates every player immediately | 
+PASS | E6 No cap configured = Pending | 
+PASS | E7 Eligibility is not an editable field | column "meets_power_cap" of relation "transfer_applications" does not exist
+PASS | E8 Eligibility never changes the status | 
+PASS | E9 Eligibility in readiness statistics | 
+PASS | E10 Eligibility is filterable on the roster view | 
+PASS | L3 Leader uploads members who have no accounts | 
+PASS | L4 Upload source recorded | 
+PASS | L5 Leader sees only own group (3 uploaded + 1 via link) | 
+PASS | L6 Leader roster includes calculated eligibility | 
+PASS | L7 Leader edits a permitted field of own member | 
+PASS | L8 Eligibility updates when the information changes | 
+PASS | L9 Leader cannot change a Player ID | permission denied for table transfer_applications
+PASS | L10 Leader cannot approve | permission denied for table transfer_applications
+PASS | L11 Leader cannot assign alliances | permission denied for table transfer_applications
+PASS | L12 Leader cannot change application numbers | permission denied for table transfer_applications
+PASS | L13 Leader cannot change submission timestamps | permission denied for table transfer_applications
+PASS | L14 Leader cannot assign through the function either | Only administrators can do this.
+PASS | L15 Leader sees no notes, invitations, audit or settings | 
+PASS | L16 Leader has no SVS access | 
+PASS | L17 Leader cannot view SVS projections | Only approved members can view projections.
+PASS | L18 Leader cannot read another group's link | 
+PASS | L19 Leader can export own roster | 
+PASS | L20 Leader export can never include notes | Only administrators can export this.
+PASS | L21 Leader cannot see another group's readiness | You do not have access to this group.
+PASS | L22 Group readiness includes eligibility | 
+PASS | L23 Leader 2 sees none of Group 1 | 
+PASS | L24 Leader cannot add to another group | You cannot add members to this group.
+PASS | L25 Applicant-only fields unchanged | 
+PASS | N1 Every site admin can read notes | 
+PASS | N2 Members cannot read notes or note history | 
+PASS | N3 Leaders cannot read notes | 
+PASS | N4 Leaders cannot join the notes or admin live-update channels | 
+PASS | N5 Leaders join only their own group channel | 
+PASS | N6 Live messages carry only IDs and versions | 
+PASS | N7 Audit history cannot be deleted | Audit entries cannot be changed or removed.
+PASS | C1 Reservations past the limit refused | Alliance SML would be over capacity by 3 (members 97 + held for incoming 6 > max 100).
+PASS | C2 Assign 3 into SML filling the reservation | 
+PASS | C3 Assignment past capacity refused | Alliance SML would be over capacity by 1 (members 97 + held for incoming 4 > max 100).
+PASS | C4 Completion moves pending to member once; reservation shrinks | 
+PASS | W1 Withdrawal keeps a sent invitation, flagged for review | 
+PASS | Q1 Withdrawal keeps the application number | 
+PASS | X1 Cross-cycle assignment refused | That alliance belongs to a different cycle.
+PASS | I1 Admin corrects a Player ID with a reason | 
+PASS | I2 Admin edits an application directly (player fields) | 
+PASS | X2 Archived cycle is read-only | This transfer cycle is archived and read-only.
+PASS | S1 Member enters own bag information | 
+PASS | S2 Member updates own bag information | 
+PASS | S3 Member sees own projected points | 
+PASS | S4 Member enters own SVS score | 
+PASS | S5 Member cannot set the alliance on a score | permission denied for table svs_scores
+PASS | S6 Member cannot enter another player's score | You can only change your own SVS and bag information.
+PASS | S7 Second member of the same alliance enters own score | 
+PASS | S8 Same-alliance member cannot see another player's bag | 
+PASS | S9 Member sees individual scores of own alliance | 
+PASS | S10 Member cannot see another player's projection | You can only view your own projected points.
+PASS | S11 Updating another player's score (runs) | 
+PASS | S12 Member of another alliance sees none of those scores | 
+PASS | S13 Member of another alliance cannot see their alliance totals | 
+PASS | S14 Pending member sees only the public schedule | 
+PASS | S15 Pending member cannot enter bag information | Only approved members can enter bag information.
+PASS | S11 ...and changed nothing | 
+PASS | S16 Members cannot change scoring | new row violates row-level security policy for table "svs_scoring_rules"
+PASS | S17 Admin sees bag information and scores across alliances | 
+PASS | S18 Admin edit of another player's bag needs a reason | A reason of at least 10 characters is required.
+PASS | S19 Admin cannot bypass the reason with a direct edit (nothing changed) | 
+PASS | S20 Admin edit with a reason | 
+PASS | S21 The Owner also needs a reason | A reason of at least 10 characters is required.
+PASS | S22 Owner edit with a reason | 
+PASS | S23 Admin-only bag note | 
+PASS | S24 Members cannot read confidential bag notes, even their own | 
+PASS | S25 Audit has admin, affected player, field, old, new, reason and UTC time | 
+PASS | S26 Owner edits are audited the same way | 
+PASS | S27 Audit failure aborts the change | new row for relation "core_audit_log" violates check constraint "test_block_svs"
+PASS | S28 ...and the bag value was not changed | 
+PASS | S29 After an admin-verified move, member sees the new alliance's scores | 
+PASS | REC3 Recovery needs a reason | A reason of at least 10 characters is required.
+PASS | REC4 Recovery returns a one-time password | 
+PASS | REC5 New password verifies (bcrypt, the format Supabase Auth uses) | 
+PASS | REC6 Old password no longer works | 
+PASS | REC7 All Owner sessions signed out | 
+PASS | REC8 Two-factor kept unless removal requested | 
+PASS | REC9 Two-factor removed when requested | 
+PASS | REC10 Still the Owner; must change password | 
+PASS | REC11 Each recovery is audited (Owner-only) | 
+PASS | REC12 Owner login cannot be deleted | update or delete on table "users" violates foreign key constraint "core_owner_user_id_fkey" on table "core_owner"
+PASS | Q1 All 50 simultaneous public submissions accepted | 50
+PASS | Q1 Numbers unique and gap-free | 12-61
+PASS | Q1 Acceptance time order matches number order | 
+PASS | C1 Concurrent batches: exactly one batch of 3 assigned (all-or-nothing) | 3
+PASS | C1 Alliance never over capacity | 2
+PASS | W1 Concurrent reservations: only one special invitation reserved | 1
+PASS | P1-0 Owner preserved | 
+PASS | P1-1 Visitors can read state settings | 
+PASS | P1-2 Visitors cannot change state settings | permission denied for table core_state_settings
+PASS | P1-3 Members can read state settings | 
+PASS | P1-4 Members cannot change state settings (no row updated) | 
+PASS | P1-5 Admin sets max troop building and furnace level | 
+PASS | P1-6 Invalid furnace level rejected | new row for relation "core_state_settings" violates check constraint "core_state_settings_max_furnace_level_check"
+PASS | P1-7 Stale version rejected | conflict: this record was changed by someone else; reload and try again
+PASS | P1-8 Settings row cannot be deleted | permission denied for table core_state_settings
+PASS | P1-9 Admin designates the battle alliance | 
+PASS | P1-10 Settings change audited | 
+PASS | P1-11 Member autosaves a draft | 
+PASS | P1-12 Draft saved, nothing submitted yet | 
+PASS | P1-13 Member submits the bag | 
+PASS | P1-14 Submission time recorded | 
+PASS | P1-15a Draft not based on the latest submission is rejected | conflict: a newer submission of this bag exists. Reload it before saving.
+PASS | P1-15 Member edits (draft over submission) | 
+PASS | P1-16 Submitted bag cannot be erased | A submitted bag cannot be withdrawn; edit and resubmit it instead.
+PASS | P1-17 Invalid field name rejected | Invalid bag field: x
+PASS | P1-18 Negative quantity rejected | Bag quantities must be between 0 and 1,000,000,000,000.
+PASS | P1-19 Wrong slot count rejected | Time slots must be 48 half-hour UTC slots.
+PASS | P1-20 Unknown slot day rejected | Time slots must be 48 half-hour UTC slots.
+PASS | P1-21 Arbitrary data rejected | Invalid bag field: evil
+PASS | P1-22 Stale autosave rejected (no lost update) | conflict: this record was changed by someone else; reload and try again
+PASS | P1-23 Member cannot create a bag for someone else | You can only change your own SVS and bag information.
+PASS | P1-24 Members cannot delete bags | permission denied for table svs_bags
+PASS | P1-25 Alliance-mate cannot see another member's bag | 
+PASS | P1-26 Alliance-mate cannot change another member's bag | 
+PASS | P1-27 Transfer leaders (non-members) cannot save bags | Only approved members can save bag information.
+PASS | P1-28 Transfer leaders cannot see bags | 
+PASS | P1-29 Visitors cannot read bags | permission denied for table svs_bags
+PASS | P1-30 Visitors cannot read signups | permission denied for table svs_battle_signups
+PASS | P1-31 Admin can view every bag | 
+PASS | P1-32 Admin cannot edit another bag directly (only via the reason-checked function) | 
+PASS | P1-33 Admin RPC requires a 10+ character reason | A reason of at least 10 characters is required.
+PASS | P1-34 Admin edits a bag with a reason | 
+PASS | P1-35 Admin bag edit audited with old/new values and reason | 
+PASS | P1-36 Member submission audited without exposing bag contents | 
+PASS | P1-37a Older draft cannot overwrite a newer (admin-corrected) submission | conflict: a newer submission of this bag exists. Reload it before saving.
+PASS | P1-37b Older session cannot submit over a newer submission | conflict: a newer submission of this bag exists. Reload it before saving.
+PASS | P1-37c Draft based on the latest submission is accepted | 
+PASS | P1-37 Member signs up for SVS | 
+PASS | P1-38 Signup alliance comes from the verified profile | 
+PASS | P1-39 Training Camp level above state maximum rejected | Your Lancer Training Camp level is above the state's current maximum (FC4) — please choose a valid level.
+PASS | P1-40 Missing troop type rejected | Please select your Marksman troop level.
+PASS | P1-41 Unknown hero rejected | Invalid hero: nobody
+PASS | P1-42 SR hero cannot have 6 skills | Invalid hero skills.
+PASS | P1-43 Pet level out of range rejected | Pet levels must be between 1 and 60.
+PASS | P1-44 Invalid furnace level rejected | Please select your Furnace / FC Level.
+PASS | P1-45 Member edits own signup | 
+PASS | P1-46 Member cannot set signup alliance | permission denied for table svs_battle_signups
+PASS | P1-47 Members cannot see other members' signups | 
+PASS | P1-48 Admin sees all signups | 
+PASS | P1-49 Admin cannot silently change a member's signup | 
+PASS | P1-50 Bags locked after the event is completed | This SVS event is closed.
+PASS | P1-51 Signups locked after the event is completed | This SVS event is closed.
+PASS | P1-52 Member can still view own bag after the event | 
+PASS | P1-53 Bag saves never write actual scores | 
+PASS | P2-1 Admin saves a draft day (optimizer result + manual pin) | 
+PASS | P2-2 Two appointments stored | 
+PASS | P2-3 Manual pin stored | 
+PASS | P2-4 New day starts as draft | 
+PASS | P2-5 Two members in one slot rejected | Two members cannot share one time slot.
+PASS | P2-6 One member in two slots on the same day rejected | A member can only hold one time slot per day.
+PASS | P2-7 Same member may hold a slot on a different day | 
+PASS | P2-8 Non-members (transfer leaders) cannot be appointed | Only approved State 3915 members can be appointed.
+PASS | P2-9 Slot outside 00:00–23:30 rejected | Invalid schedule entry.
+PASS | P2-10 Unknown day rejected | Unknown schedule day.
+PASS | P2-11 Stale version rejected (two admins cannot overwrite each other) | conflict: this schedule was changed by someone else; reload and try again
+PASS | P2-12 Second "first save" of a day rejected | conflict: this schedule was changed by someone else; reload and try again
+PASS | P2-13 Admin publishes a day | 
+PASS | P2-14 Day marked published | 
+PASS | P2-15 Member sees the published day | 
+PASS | P2-16 Member cannot see a draft day | 
+PASS | P2-17 Own slot flagged | 
+PASS | P2-18 Own published appointments only | 
+PASS | P2-19 Members cannot read the appointment table directly (drafts hidden) | 
+PASS | P2-20 Members cannot edit the schedule | Only administrators can manage the SVS schedule.
+PASS | P2-21 Members cannot publish | Only administrators can publish the SVS schedule.
+PASS | P2-22 No direct writes to appointments | permission denied for table svs_appointments
+PASS | P2-23 Non-members cannot see the schedule | 
+PASS | P2-24 Visitors cannot see the schedule | permission denied for function svs_published_schedule
+PASS | P2-25 Admin edits a published day | 
+PASS | P2-26 Edited day returned to draft | 
+PASS | P2-27 Members stop seeing it until republished | 
+PASS | P2-28 Admin republishes | 
+PASS | P2-29 Publishing audited | 
+PASS | P2-30 Edit-unpublish audited | 
+PASS | P2-31 Schedule saves audited with before/after | 
+PASS | P2-32 Schedule locked after the event is completed | This SVS event is closed.
+PASS | P2-33 Published schedule stays viewable after the event | 
+PASS | P2-C1 Parallel first saves: one wins, the rest get a conflict | 1
+PASS | P2-C2 Parallel saves of one version: exactly one applied | 3
+PASS | P1-C3 Parallel autosaves from several sessions: exactly one applied | 6
 
+TOTAL: 273 passed, 0 failed
