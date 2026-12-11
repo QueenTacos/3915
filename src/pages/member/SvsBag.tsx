@@ -26,74 +26,125 @@ export function useBag(eventId: string, userId: string | undefined) {
   return { row, setRow, loaded, reload };
 }
 
+const backupKey = (e: string, u: string) => `s3915.bag.${e}.${u}`;
+type Backup = { doc: BagDoc; at: string };
+const readBackup = (k: string): Backup | null => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch { return null; } };
+const writeBackup = (k: string, doc: BagDoc) => { try { localStorage.setItem(k, JSON.stringify({ doc, at: new Date().toISOString() })); } catch { /* storage unavailable */ } };
+const clearBackup = (k: string) => { try { localStorage.removeItem(k); } catch { /* storage unavailable */ } };
+
 export function BagWizard({ eventId, userId, open, adminEdit, onDone }: { eventId: string; userId: string; open: boolean; adminEdit?: boolean; onDone?: () => void }) {
   const { row, setRow, loaded, reload } = useBag(eventId, userId);
   const [draft, setDraft] = useState<BagDoc | null>(null);
   const [step, setStep] = useState<Step>("backpack"); const [dayTab, setDayTab] = useState(SCHEDULE_DAYS[0]);
   const [status, setStatus] = useState(""); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(false); const [restore, setRestore] = useState<Backup | null>(null);
+  const [mySlots, setMySlots] = useState<{ day: string; slot_idx: number }[]>([]); const [warned, setWarned] = useState(false);
   const timer = useRef<number | null>(null); const pending = useRef<BagDoc | null>(null);
+  const chain = useRef<Promise<void>>(Promise.resolve()); // every write runs in order, one at a time
   const rowRef = useRef<BagRow | null>(null); rowRef.current = row;
+  const baseRef = useRef<string | null>(null);              // submission this edit is based on
+  const draftRef = useRef<BagDoc | null>(null); draftRef.current = draft;
+  const bk = backupKey(eventId, userId);
   const reason = useReason();
 
-  useEffect(() => { if (loaded) setDraft(loadDraft(row?.submitted ?? null, adminEdit ? null : row?.draft ?? null)); }, [loaded]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!loaded) return;
+    baseRef.current = row?.submitted_at ?? null;
+    setDraft(loadDraft(row?.submitted ?? null, adminEdit ? null : row?.draft ?? null));
+    if (!adminEdit) {
+      const b = readBackup(bk); const serverAt = row?.draft_saved_at ?? row?.submitted_at ?? "";
+      if (b && b.at > serverAt) setRestore(b); else clearBackup(bk);
+      rpc<{ day: string; slot_idx: number }[]>("svs_my_appointments", { p_event_id: eventId }).then(setMySlots).catch(() => setMySlots([]));
+    }
+  }, [loaded]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const saveDraftNow = useCallback(async () => {
-    if (timer.current) { clearTimeout(timer.current); timer.current = null; }
-    const doc = pending.current; pending.current = null;
-    if (!doc || adminEdit || !open) return;
+  const enqueue = (fn: () => Promise<void>) => (chain.current = chain.current.then(fn, fn));
+
+  const writeDraft = useCallback(() => enqueue(async () => {
+    const doc = pending.current; if (!doc || adminEdit || !open) return;
+    pending.current = null;
     const cur = rowRef.current;
     const q = cur
-      ? supabase.from("svs_bags").update({ draft: doc, version: cur.version }).eq("event_id", eventId).eq("user_id", userId).select().single()
-      : supabase.from("svs_bags").insert({ event_id: eventId, user_id: userId, draft: doc }).select().single();
+      ? supabase.from("svs_bags").update({ draft: doc, draft_based_on: baseRef.current, version: cur.version }).eq("event_id", eventId).eq("user_id", userId).select().single()
+      : supabase.from("svs_bags").insert({ event_id: eventId, user_id: userId, draft: doc, draft_based_on: null }).select().single();
     const { data, error } = await q;
-    if (error) { setStatus(""); setErr(errText(error)); if (error.message.startsWith("conflict")) reload(); return; }
-    setRow(data as BagRow); setStatus(`Draft saved ${new Date().toISOString().slice(11, 19)} UTC`);
-  }, [adminEdit, open, eventId, userId, reload, setRow]);
+    if (error) {
+      pending.current = pending.current ?? doc;            // keep the unsaved entries
+      writeBackup(bk, draftRef.current ?? doc);
+      const c = /conflict|duplicate key/i.test(error.message); setConflict(c); setStatus("");
+      setErr(c ? "This bag was changed in another session or by an administrator. Your entries are still on screen and kept on this device — nothing was overwritten." : `Draft not saved: ${errText(error)} Your entries are still on screen and kept on this device.`);
+      return;
+    }
+    rowRef.current = data as BagRow; setRow(data as BagRow); setErr("");
+    if (!pending.current) clearBackup(bk);
+    setStatus(`Draft saved ${new Date().toISOString().slice(11, 19)} UTC`);
+  }), [adminEdit, open, eventId, userId, bk, setRow]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const flushNow = useCallback(() => { if (timer.current) { clearTimeout(timer.current); timer.current = null; } if (pending.current && !conflict) writeDraft(); }, [writeDraft, conflict]);
   useEffect(() => {
-    const flush = () => { saveDraftNow(); };
-    window.addEventListener("pagehide", flush); window.addEventListener("beforeunload", flush);
-    return () => { window.removeEventListener("pagehide", flush); window.removeEventListener("beforeunload", flush); flush(); };
-  }, [saveDraftNow]);
+    window.addEventListener("pagehide", flushNow); window.addEventListener("beforeunload", flushNow);
+    return () => { window.removeEventListener("pagehide", flushNow); window.removeEventListener("beforeunload", flushNow); flushNow(); };
+  }, [flushNow]);
 
   const update = (fn: (d: BagDoc) => BagDoc) => setDraft((d) => {
     if (!d) return d;
     const next = fn(structuredClone(d));
     if (!adminEdit && open) {
-      pending.current = next; setStatus("Saving draft…");
+      pending.current = next; writeBackup(bk, next); setWarned(false);
+      if (conflict) return next;                             // wait for the member to resolve the conflict
+      setStatus("Saving draft…");
       if (timer.current) clearTimeout(timer.current);
-      timer.current = window.setTimeout(saveDraftNow, DRAFT_SAVE_DEBOUNCE_MS);
+      timer.current = window.setTimeout(() => { timer.current = null; writeDraft(); }, DRAFT_SAVE_DEBOUNCE_MS);
     }
     return next;
   });
   const setVal = (k: string, v: BagValues[string]) => update((d) => { d.values[k] = v; return d; });
 
+  const loadLatest = async () => {                          // discard local changes
+    if (timer.current) clearTimeout(timer.current); pending.current = null; clearBackup(bk);
+    const { data } = await supabase.from("svs_bags").select("*").eq("event_id", eventId).eq("user_id", userId).maybeSingle();
+    const r = data as BagRow | null; rowRef.current = r; setRow(r); baseRef.current = r?.submitted_at ?? null;
+    setDraft(loadDraft(r?.submitted ?? null, r?.draft ?? null)); setConflict(false); setErr(""); setRestore(null); setStatus("Latest saved version loaded.");
+  };
+  const keepMine = async () => {                            // save local entries on top of the latest version
+    const { data } = await supabase.from("svs_bags").select("*").eq("event_id", eventId).eq("user_id", userId).maybeSingle();
+    const r = data as BagRow | null; rowRef.current = r; setRow(r); baseRef.current = r?.submitted_at ?? null;
+    setConflict(false); setErr(""); pending.current = draftRef.current; writeDraft();
+  };
+
   if (!loaded || !draft) return <p className="muted">Loading…</p>;
   const ro = !open && !adminEdit;
 
   const submit = async (notes: string) => {
-    setErr(""); setBusy(true);
+    setErr("");
     const doc: BagDoc = { ...draft, notes };
     if (adminEdit) {
-      setBusy(false);
       reason.ask("Save this member's bag", async (r) => {
         await rpc("svs_admin_save_bag", { p_event_id: eventId, p_user_id: userId, p_submitted: doc, p_expected_version: row?.version ?? null, p_reason: r });
         setStatus("Saved."); onDone?.(); reload();
       });
       return;
     }
-    try {
-      if (timer.current) { clearTimeout(timer.current); timer.current = null; } pending.current = null;
+    const lost = mySlots.filter((m) => !(doc.availabilityType === "all" ? doc.slots.all[m.slot_idx] : (doc.slots.byDay[m.day] || [])[m.slot_idx]));
+    if (lost.length && !warned) { setWarned(true); return; }
+    setBusy(true);
+    if (timer.current) { clearTimeout(timer.current); timer.current = null; } pending.current = null;
+    await enqueue(async () => {
       const cur = rowRef.current;
       const { data, error } = cur
-        ? await supabase.from("svs_bags").update({ submitted: doc, draft: null, version: cur.version }).eq("event_id", eventId).eq("user_id", userId).select().single()
-        : await supabase.from("svs_bags").insert({ event_id: eventId, user_id: userId, submitted: doc }).select().single();
-      if (error) throw error;
-      setRow(data as BagRow);
+        ? await supabase.from("svs_bags").update({ submitted: doc, draft: null, draft_based_on: baseRef.current, version: cur.version }).eq("event_id", eventId).eq("user_id", userId).select().single()
+        : await supabase.from("svs_bags").insert({ event_id: eventId, user_id: userId, submitted: doc, draft_based_on: null }).select().single();
+      if (error) {
+        writeBackup(bk, doc); const c = /conflict|duplicate key/i.test(error.message); setConflict(c);
+        setErr(c ? "Not submitted — this bag was changed in another session or by an administrator. Your entries are still on screen." : `Not submitted: ${errText(error)} Your entries are still on screen.`);
+        return;
+      }
+      const r = data as BagRow; rowRef.current = r; setRow(r); baseRef.current = r.submitted_at; clearBackup(bk);
       setStatus("Submitted."); setStep("backpack"); onDone?.();
-    } catch (e) { setErr(errText(e)); }
+    });
     setBusy(false);
   };
+  const lostSlots = warned ? mySlots.filter((m) => !(draft.availabilityType === "all" ? draft.slots.all[m.slot_idx] : (draft.slots.byDay[m.day] || [])[m.slot_idx])) : [];
 
   const stepIdx = STEPS.findIndex(([s]) => s === step);
   return (
@@ -106,7 +157,14 @@ export function BagWizard({ eventId, userId, open, adminEdit, onDone }: { eventI
         <span className="muted">{ro ? "This SVS event is closed — view only." : adminEdit ? "Administrator edit — a reason is required when saving." : row?.submitted_at ? `Submitted ${row.submitted_at.slice(0, 16).replace("T", " ")} UTC${row.draft ? " · unsubmitted changes saved as draft" : ""}` : "Not submitted yet — changes autosave as a draft."}</span>
         <span className="ok">{status}</span>
       </div>
+      {restore && <div className="panel" style={{ borderColor: "var(--accent-amber)" }}><p className="err" style={{ color: "var(--accent-amber)" }}>Unsaved changes from {restore.at.slice(0, 16).replace("T", " ")} UTC were kept on this device.</p>
+        <div className="row"><button onClick={() => { setRestore(null); update(() => restore.doc); }}>RESTORE THEM</button><button className="secondary" onClick={() => { clearBackup(bk); setRestore(null); }}>DISCARD</button></div></div>}
       {err && <p className="err">{err}</p>}
+      {conflict && <div className="row" style={{ marginBottom: 10 }}><button className="secondary" onClick={loadLatest}>LOAD LATEST SAVED VERSION</button><button className="secondary" onClick={keepMine}>KEEP MY CHANGES</button></div>}
+      {!conflict && err && !adminEdit && <button className="secondary" style={{ marginBottom: 10 }} onClick={() => { pending.current = draftRef.current; writeDraft(); }}>RETRY SAVE</button>}
+      {lostSlots.length > 0 && <div className="panel" style={{ borderColor: "var(--accent-amber)", color: "var(--accent-amber)", fontSize: 12 }}><b>Heads up — this won't change the schedule automatically:</b><br />
+        {lostSlots.map((w) => <span key={w.day + w.slot_idx}>You are currently scheduled for {slotTimeLabel(w.slot_idx)} on {w.day}, but {slotTimeLabel(w.slot_idx)} is no longer included in your selected availability.<br /></span>)}
+        Your schedule slot stays as-is unless an administrator changes it. Press SUBMIT again to confirm.</div>}
       <fieldset disabled={ro} style={{ border: 0, padding: 0, margin: 0 }}>
         {step === "backpack" && <Backpack d={draft} setVal={setVal} onNext={() => setStep("review")} />}
         {step === "review" && <Review d={draft} onBack={() => setStep("backpack")} onNext={() => setStep("timeslots")} />}
@@ -157,7 +215,7 @@ function Backpack({ d, setVal, onNext }: { d: BagDoc; setVal: (k: string, v: Bag
 
 function GeneralPanel({ v, setVal }: { v: BagValues; setVal: (k: string, val: BagValues[string]) => void }) {
   const total = Number(v.sp_general) || 0; const a = generalSpeedupAllocation(v);
-  const days = [["d1", "Day 1 — Construction"], ["d2", "Day 2 — Research"], ["d3", "Day 3 — Troop"]] as const;
+  const days = [["d1", "Day 1 — Construction"], ["d2", "Day 2 — Research"], ["d3", "Day 4 — Troop"]] as const;
   return <div style={{ marginTop: 14 }}>
     <div className="rate" style={{ letterSpacing: ".5px", fontSize: 10.5, color: "var(--text-faint)" }}>USE GENERAL SPEEDUPS ON</div>
     <p className="muted">Select the day(s) you want to use your General Speedups on. Check Split Evenly to divide them equally across the selected days, or leave it unchecked to enter a custom amount for each day.</p>

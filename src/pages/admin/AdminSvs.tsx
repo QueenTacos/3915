@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase, rpc, errText } from "../../lib/supabase";
 import { ErrorLine, utc, useReason, Modal } from "../../components/ui";
 import { useStateSettings } from "../../lib/stateSettings";
 import { FURNACE_LEVELS, BUILDING_LEVELS, computeBagPoints, countSelectedSlots, bagSubmissionIsComplete, fmtNum, type BagDoc } from "../../lib/svsBag";
 import { BagWizard } from "../member/SvsBag";
+import { AdminSchedule } from "./AdminSchedule";
 import { AdminShell } from "./Admin";
 
 type Ev = { id: string; title: string; opponent_state: number | null; prep_starts_at: string | null; battle_starts_at: string | null; ends_at: string | null;
@@ -41,6 +42,8 @@ export function AdminSvs() {
     setNote((await supabase.from("svs_bag_admin_notes").select("note,version").eq("user_id", player).maybeSingle()).data);
   }, [player, ev]);
   useEffect(() => { loadPlayer(); }, [loadPlayer]);
+  const schedMembers = useMemo(() => members.map((m) => ({ id: m.user_id, name: m.ingame_name })), [members]);
+  const schedSubs = useMemo(() => Object.fromEntries(subs.filter((x) => x.submitted).map((x) => [x.user_id, x.submitted!])), [subs]);
   const [st, setSt] = useState({ n: "", f: "", b: "" });
   useEffect(() => { if (settings) setSt({ n: String(settings.state_number), f: settings.max_furnace_level, b: settings.max_troop_building_level }); }, [settings]);
   const go = (p: PromiseLike<{ error: { message: string } | null }> | Promise<unknown>) =>
@@ -100,6 +103,11 @@ export function AdminSvs() {
               <td><button className="secondary" onClick={() => setEditBag(m.user_id)}>{sub ? "Edit bag" : "Enter bag"}</button></td></tr>; })}
         </tbody></table></div>
       </div>}
+      {cur && <>
+        <h2>Position appointments — {cur.title}</h2>
+        <AdminSchedule eventId={cur.id} open={cur.status === "scheduled" || cur.status === "active"}
+          members={schedMembers} subs={schedSubs} />
+      </>}
       {editBag && cur && <Modal title={`Bag — ${members.find((m) => m.user_id === editBag)?.ingame_name ?? ""}`} onClose={() => setEditBag("")}>
         <BagWizard eventId={cur.id} userId={editBag} open={false} adminEdit onDone={() => { setEditBag(""); loadPlayer(); }} />
       </Modal>}

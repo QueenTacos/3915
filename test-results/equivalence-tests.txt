@@ -1,0 +1,3 @@
+Formula/optimizer equivalence vs State 3929 source (read-only), 2026-12-11
+cases 20000 mismatches 0 fields identical (except approved label fix Day 1/2/3 -> Day 1/2/4) true
+optimizer runs 1200 avg filled 24.5 mismatches 0

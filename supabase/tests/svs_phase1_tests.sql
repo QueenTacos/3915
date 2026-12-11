@@ -40,7 +40,8 @@ select test.runs($$insert into public.svs_bags (event_id, user_id, draft) values
 select test.ok((select draft_saved_at is not null and submitted is null from public.svs_bags where user_id = auth.uid()), 'P1-12 Draft saved, nothing submitted yet');
 select test.runs($$update public.svs_bags set submitted = draft, draft = null, version = test.bagver('5001') where user_id = auth.uid()$$, 'P1-13 Member submits the bag');
 select test.ok((select submitted_at is not null and first_submitted_at is not null and draft is null from public.svs_bags where user_id = auth.uid()), 'P1-14 Submission time recorded');
-select test.runs($$update public.svs_bags set draft = jsonb_set(submitted, '{values,sp_construction}', '250'), version = test.bagver('5001') where user_id = auth.uid()$$, 'P1-15 Member edits (draft over submission)');
+select test.throws($$update public.svs_bags set draft = submitted, draft_based_on = null, version = test.bagver('5001') where user_id = auth.uid()$$, 'conflict%', 'P1-15a Draft not based on the latest submission is rejected');
+select test.runs($$update public.svs_bags set draft = jsonb_set(submitted, '{values,sp_construction}', '250'), draft_based_on = submitted_at, version = test.bagver('5001') where user_id = auth.uid()$$, 'P1-15 Member edits (draft over submission)');
 select test.throws($$update public.svs_bags set submitted = null, version = test.bagver('5001') where user_id = auth.uid()$$, '%cannot be withdrawn%', 'P1-16 Submitted bag cannot be erased');
 select test.throws($$update public.svs_bags set draft = '{"values":{"x":-5}}', version = test.bagver('5001') where user_id = auth.uid()$$, '%Invalid bag field%', 'P1-17 Invalid field name rejected');
 select test.throws($$update public.svs_bags set draft = '{"values":{"sp_general":-5}}', version = test.bagver('5001') where user_id = auth.uid()$$, '%between 0%', 'P1-18 Negative quantity rejected');
@@ -74,6 +75,13 @@ select test.runs($$select public.svs_admin_save_bag(test.id('svs'), test.uid('50
 reset role;
 select test.ok((select count(*) from public.core_audit_log where entity_type = 'bag' and action = 'resubmit' and reason = 'Corrected from screenshot' and new_value is not null and old_value is not null) = 1, 'P1-35 Admin bag edit audited with old/new values and reason');
 select test.ok((select count(*) from public.core_audit_log where entity_type = 'bag' and action = 'submit' and new_value is null) = 1, 'P1-36 Member submission audited without exposing bag contents');
+
+-- Stale-session protection: an admin correction makes the member's older draft stale
+set role authenticated; select test.login('5001');
+select test.throws($$update public.svs_bags set draft = '{"values":{"sp_general":1}}', version = test.bagver('5001') where user_id = auth.uid()$$, 'conflict%', 'P1-37a Older draft cannot overwrite a newer (admin-corrected) submission');
+select test.throws($$update public.svs_bags set submitted = '{"values":{"sp_general":1}}', version = test.bagver('5001') where user_id = auth.uid()$$, 'conflict%', 'P1-37b Older session cannot submit over a newer submission');
+select test.runs($$update public.svs_bags set draft = '{"values":{"sp_general":1}}', draft_based_on = submitted_at, version = test.bagver('5001') where user_id = auth.uid()$$, 'P1-37c Draft based on the latest submission is accepted');
+reset role;
 
 -- Battle signups -------------------------------------------------------------
 set role authenticated; select test.login('5001');

@@ -75,6 +75,7 @@ create table public.svs_bags (
   user_id            uuid not null references public.core_profiles(user_id) on delete restrict,
   draft              jsonb,
   draft_saved_at     timestamptz,
+  draft_based_on     timestamptz,   -- submitted_at of the submission the draft was started from
   submitted          jsonb,
   submitted_at       timestamptz,
   first_submitted_at timestamptz,
@@ -143,6 +144,13 @@ begin
     if not private.is_member() then perform private.fail('Only approved members can save bag information.', '42501'); end if;
     if not private.svs_event_open(new.event_id) then perform private.fail('This SVS event is closed.'); end if;
   end if;
+  -- A draft or submission must be based on the latest submission, so an
+  -- older session can never overwrite a newer submission (stale-draft guard).
+  if new.user_id = auth.uid() and (tg_op = 'INSERT' or new.draft is distinct from old.draft or new.submitted is distinct from old.submitted)
+     and (new.draft is not null or new.submitted is not null)
+     and new.draft_based_on is distinct from (case when tg_op = 'INSERT' then null else old.submitted_at end) then
+    perform private.fail('conflict: a newer submission of this bag exists. Reload it before saving.', 'PT409');
+  end if;
   perform private.svs_check_bag_doc(new.draft);
   perform private.svs_check_bag_doc(new.submitted);
   if tg_op = 'INSERT' then
@@ -199,7 +207,7 @@ begin
     insert into public.svs_bags (event_id, user_id, submitted) values (p_event_id, p_user_id, p_submitted)
       returning version into v_version;
   else
-    update public.svs_bags set submitted = p_submitted, version = p_expected_version
+    update public.svs_bags set submitted = p_submitted, draft_based_on = submitted_at, version = p_expected_version
      where event_id = p_event_id and user_id = p_user_id returning version into v_version;
     if not found then perform private.fail('Bag not found.'); end if;
   end if;
@@ -323,7 +331,7 @@ create policy state_settings_admin_upd on public.core_state_settings for update 
 
 -- Bags: the player and administrators only (never alliance-mates or the public).
 grant select on public.svs_bags to authenticated;
-grant insert (event_id, user_id, draft, submitted), update (draft, submitted, version) on public.svs_bags to authenticated;
+grant insert (event_id, user_id, draft, submitted, draft_based_on), update (draft, submitted, draft_based_on, version) on public.svs_bags to authenticated;
 create policy svs_bags_read on public.svs_bags for select to authenticated
   using ((user_id = auth.uid() and private.is_member()) or private.is_admin());
 create policy svs_bags_ins on public.svs_bags for insert to authenticated

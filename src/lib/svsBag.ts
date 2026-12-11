@@ -117,7 +117,7 @@ export const BAG_SECTIONS: BagSection[] = [
     { key: "sp_construction", label: "Construction", unit: "min", rateNote: "Auto-fills into D1 — Construction Day below", points: null, syncTo: "d1_construction" },
     { key: "sp_research", label: "Research", unit: "min", rateNote: "Auto-fills into D2 — Research Day below", points: null, syncTo: "d2_research" },
     { key: "sp_troop", label: "Troop", unit: "min", rateNote: "Auto-fills into D4 — Troop Training below", points: null, syncTo: "sp_troop_train" },
-    { key: "sp_general", label: "General (Wildcard)", unit: "min", rateNote: "30 pts per min (General/Expert Skill speedups) — allocate it across Day 1/2/3 below; it scores through whichever day(s) you assign it to, not on its own", points: null, wildcard: true },
+    { key: "sp_general", label: "General (Wildcard)", unit: "min", rateNote: "30 pts per min (General/Expert Skill speedups) — allocate it across Day 1/2/4 below; it scores through whichever day(s) you assign it to, not on its own", points: null, wildcard: true },
   ] },
   { title: "D1 — CONSTRUCTION DAY", fields: [
     { key: "d1_construction", label: "Construction", unit: "min", rateNote: "30 pts per min — zero if your furnace is at the state's current cap AND your War Academy is maxed (see below)", calc: d1ConstructionPoints, standout: true, statusKey: "construction" },

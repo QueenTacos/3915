@@ -5,7 +5,7 @@ import { Layout, ErrorLine } from "../../components/ui";
 import { useStateSettings } from "../../lib/stateSettings";
 import { BagWizard, PointsBySection, useBag } from "./SvsBag";
 import { SignupForm } from "./SvsSignup";
-import { countSelectedSlots, bagSubmissionIsComplete, bestBuffDay } from "../../lib/svsBag";
+import { countSelectedSlots, bagSubmissionIsComplete, bestBuffDay, SCHEDULE_DAYS, slotTimeLabel } from "../../lib/svsBag";
 
 type Ev = { id: string; title: string; score_entry_open: boolean; status: string; battle_alliance_id: string | null };
 type Score = { id: string; user_id: string; event_id: string; day_number: number; points: number; version: number; alliance_id: string | null };
@@ -13,7 +13,7 @@ type Score = { id: string; user_id: string; event_id: string; day_number: number
 export function MemberSvs() {
   const { profile } = useAuth();
   const [events, setEvents] = useState<Ev[]>([]); const [ev, setEv] = useState("");
-  const [tab, setTab] = useState<"bag" | "mine" | "signup" | "scores">("bag");
+  const [tab, setTab] = useState<"bag" | "mine" | "signup" | "schedule" | "scores">("bag");
   const [tags, setTags] = useState<Record<string, string>>({});
   const settings = useStateSettings();
   const [scores, setScores] = useState<Score[]>([]); const [names, setNames] = useState<Record<string, string>>({});
@@ -51,7 +51,7 @@ export function MemberSvs() {
   const current = events.find((e) => e.id === ev);
   const open = current?.status === "scheduled" || current?.status === "active";
   const bag = useBag(ev, profile?.user_id);
-  const tabs: [typeof tab, string][] = [["bag", "MY BAG"], ["mine", "MY SUBMISSION"], ["signup", "BATTLE SIGNUP"], ["scores", "SCORES"]];
+  const tabs: [typeof tab, string][] = [["bag", "MY BAG"], ["mine", "MY SUBMISSION"], ["signup", "BATTLE SIGNUP"], ["schedule", "SCHEDULE"], ["scores", "SCORES"]];
 
   return (
     <Layout>
@@ -68,6 +68,7 @@ export function MemberSvs() {
         {tab === "signup" && settings && <SignupForm key={ev} eventId={ev} userId={profile!.user_id} open={open} maxBuilding={settings.max_troop_building_level}
           allianceTag={profile?.alliance_id ? tags[profile.alliance_id] ?? null : null} battleAllianceTag={current.battle_alliance_id ? tags[current.battle_alliance_id] ?? null : null}
           bagFurnace={String(bag.row?.submitted?.values?.d1_furnace ?? "")} />}
+        {tab === "schedule" && <PublishedSchedule key={ev} eventId={ev} />}
       </>}
       {current && tab === "scores" && <div className="card">
         <h2>Actual scores — my alliance</h2>
@@ -97,5 +98,28 @@ function MySubmission({ row, onEdit }: { row: ReturnType<typeof useBag>["row"]; 
     <PointsBySection values={s.values} />
     {s.notes && <p className="muted">Notes: {s.notes}</p>}
     <button style={{ marginTop: 12 }} onClick={onEdit}>EDIT SUBMISSION</button>
+  </div>;
+}
+
+type PubRow = { day: string; slot_idx: number; ingame_name: string; alliance_tag: string | null; is_me: boolean };
+function PublishedSchedule({ eventId }: { eventId: string }) {
+  const [rows, setRows] = useState<PubRow[] | null>(null); const [pub, setPub] = useState<Record<string, boolean>>({});
+  const [day, setDay] = useState(SCHEDULE_DAYS[0]);
+  useEffect(() => {
+    rpc<PubRow[]>("svs_published_schedule", { p_event_id: eventId }).then(setRows).catch(() => setRows([]));
+    rpc<{ day: string; published: boolean }[]>("svs_schedule_status", { p_event_id: eventId }).then((d) => setPub(Object.fromEntries(d.map((x) => [x.day, x.published])))).catch(() => undefined);
+  }, [eventId]);
+  if (!rows) return <p className="muted">Loading…</p>;
+  const dayRows = rows.filter((r) => r.day === day);
+  return <div className="panel">
+    <div className="planner-header"><div><strong>svs_schedule</strong><span className="eyebrow"> · POSITION APPOINTMENTS (UTC)</span></div></div>
+    <div className="day-tabs">{SCHEDULE_DAYS.map((d) => <button key={d} className={d === day ? "active" : ""} onClick={() => setDay(d)}>{d.toUpperCase()}</button>)}</div>
+    {!pub[day] ? <div className="panel" style={{ background: "var(--panel-2)", textAlign: "center", padding: "26px 16px" }}>
+        <div style={{ fontSize: 13, color: "var(--text-dim)" }}>This day's schedule hasn't been published yet.</div>
+        <div style={{ fontSize: 11.5, color: "var(--text-faint)", marginTop: 4 }}>Check back once your alliance leadership finalizes it.</div></div>
+      : <><div className="fill-status">{dayRows.length} / 48 SLOTS FILLED · FINALIZED</div>
+        <div className="slot-grid">{Array.from({ length: 48 }, (_, i) => { const r = dayRows.find((x) => x.slot_idx === i);
+          return <div className="slot-cell" key={i}><div className={`slot ${r ? "filled" : "empty"} ${r?.is_me ? "mine" : ""}`}>
+            <span className="time">{slotTimeLabel(i)}</span><span className="who">{r ? `${r.ingame_name}${r.alliance_tag ? ` [${r.alliance_tag}]` : ""}${r.is_me ? " · YOU" : ""}` : "— EMPTY —"}</span></div></div>; })}</div></>}
   </div>;
 }
