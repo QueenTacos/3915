@@ -9,6 +9,35 @@
 -- code (src/lib/svsSchedule.ts); the database stores and enforces the result.
 -- =============================================================================
 
+-- Runs as ONE transaction: if any statement fails, nothing from this file
+-- remains (verified locally by forcing failures; see tests/atomicity_tests.sh).
+begin;
+set local lock_timeout = '10s';
+set local statement_timeout = '120s';
+
+-- Prerequisite gate: Phase 1 must be fully installed and Phase 2 absent.
+do $prereq$
+declare v_missing text[] := '{}'; v_present text[] := '{}'; f text;
+begin
+  foreach f in array array['public.svs_bags', 'public.svs_battle_signups', 'public.core_state_settings', 'public.svs_events', 'public.core_profiles'] loop
+    if to_regclass(f) is null then v_missing := v_missing || f; end if;
+  end loop;
+  foreach f in array array['private.svs_event_open(uuid)', 'private.svs_schedule_days()', 'private.fail(text,text)', 'private.audit(text,text,text,text,text,jsonb,jsonb,text,text,uuid,uuid,uuid,uuid)',
+      'private.is_admin()', 'private.is_member()', 'auth.uid()'] loop
+    if to_regprocedure(f) is null then v_missing := v_missing || f; end if;
+  end loop;
+  if cardinality(v_missing) > 0 then raise exception 'Prerequisite failed — install Phase 1 first. Missing: %', array_to_string(v_missing, ', '); end if;
+  foreach f in array array['public.svs_schedule_days', 'public.svs_appointments'] loop
+    if to_regclass(f) is not null then v_present := v_present || f; end if;
+  end loop;
+  foreach f in array array['public.svs_save_schedule_day(uuid,text,jsonb,integer)', 'public.svs_set_schedule_published(uuid,text,boolean,integer)',
+      'public.svs_published_schedule(uuid)', 'public.svs_my_appointments(uuid)', 'public.svs_schedule_status(uuid)'] loop
+    if to_regprocedure(f) is not null then v_present := v_present || f; end if;
+  end loop;
+  if cardinality(v_present) > 0 then raise exception 'Phase 2 appears to be already (partly) installed: %', array_to_string(v_present, ', '); end if;
+end $prereq$;
+
+
 create table public.svs_schedule_days (
   event_id     uuid not null references public.svs_events(id) on delete restrict,
   day          text not null check (day = any (private.svs_schedule_days())),
@@ -108,9 +137,15 @@ begin
   if not private.is_admin() then perform private.fail('Only administrators can publish the SVS schedule.', '42501'); end if;
   if not private.svs_event_open(p_event_id) then perform private.fail('This SVS event is closed.'); end if;
   if p_day is null or p_day <> all (private.svs_schedule_days()) then perform private.fail('Unknown schedule day.'); end if;
-  insert into public.svs_schedule_days (event_id, day, updated_by) values (p_event_id, p_day, auth.uid()) on conflict do nothing;
+  -- Same rule as svs_save_schedule_day: an existing day always needs the
+  -- current version; only a day that does not exist yet may be created with null.
   select * into v_row from public.svs_schedule_days where event_id = p_event_id and day = p_day for update;
-  if p_expected_version is not null and p_expected_version <> v_row.version then
+  if not found then
+    if p_expected_version is not null then perform private.fail('conflict: this schedule was changed by someone else; reload and try again', 'PT409'); end if;
+    insert into public.svs_schedule_days (event_id, day, updated_by) values (p_event_id, p_day, auth.uid()) on conflict do nothing;
+    if not found then perform private.fail('conflict: this schedule was changed by someone else; reload and try again', 'PT409'); end if;
+    select * into v_row from public.svs_schedule_days where event_id = p_event_id and day = p_day for update;
+  elsif p_expected_version is distinct from v_row.version then
     perform private.fail('conflict: this schedule was changed by someone else; reload and try again', 'PT409');
   end if;
   if v_row.published = coalesce(p_published, false) then return v_row.version; end if;
@@ -169,3 +204,5 @@ revoke execute on function public.svs_save_schedule_day(uuid, text, jsonb, int),
   public.svs_published_schedule(uuid), public.svs_my_appointments(uuid), public.svs_schedule_status(uuid) from public, anon;
 grant execute on function public.svs_save_schedule_day(uuid, text, jsonb, int), public.svs_set_schedule_published(uuid, text, boolean, int),
   public.svs_published_schedule(uuid), public.svs_my_appointments(uuid), public.svs_schedule_status(uuid) to authenticated;
+
+commit;

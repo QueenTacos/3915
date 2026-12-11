@@ -24,6 +24,10 @@ select test.throws($$select public.svs_save_schedule_day(test.id('svs'), 'Day 3 
 select test.throws($$select public.svs_save_schedule_day(test.id('svs'), 'Day 1 — Construction', '[]', 1)$$, 'conflict%', 'P2-11 Stale version rejected (two admins cannot overwrite each other)');
 select test.throws($$select public.svs_save_schedule_day(test.id('svs'), 'Day 1 — Construction', '[]', null)$$, 'conflict%', 'P2-12 Second "first save" of a day rejected');
 select test.runs($$select public.svs_set_schedule_published(test.id('svs'), 'Day 1 — Construction', true, test.dayver('Day 1 — Construction'))$$, 'P2-13 Admin publishes a day');
+select test.throws($$select public.svs_set_schedule_published(test.id('svs'), 'Day 1 — Construction', false, null)$$, 'conflict%', 'P2-13a Null version cannot bypass concurrency on an existing day (publish/unpublish)');
+select test.throws($$select public.svs_set_schedule_published(test.id('svs'), 'Day 1 — Construction', false, 1)$$, 'conflict%', 'P2-13b Stale version rejected for publish/unpublish');
+select test.throws($$select public.svs_save_schedule_day(test.id('svs'), 'Day 1 — Construction', '[]', null)$$, 'conflict%', 'P2-13c Null version cannot bypass concurrency on an existing day (save)');
+select test.throws($$select public.svs_admin_save_bag(test.id('svs'), test.uid('5001'), '{"values":{}}', null, 'Null version bypass attempt')$$, 'conflict%', 'P2-13d Null version cannot overwrite an existing bag (admin edit)');
 reset role;
 select test.ok((select published and published_at is not null from public.svs_schedule_days where day = 'Day 1 — Construction'), 'P2-14 Day marked published');
 

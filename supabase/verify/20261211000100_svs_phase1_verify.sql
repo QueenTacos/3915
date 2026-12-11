@@ -1,5 +1,5 @@
--- SVS Phase 1 — verification queries (read-only). Run BEFORE and AFTER the
--- migration in the Supabase SQL editor and compare.
+-- SVS Phase 1 — verification queries (read-only). Run AFTER the migration.
+-- (Before/after comparison is done by 00_baseline_snapshot.sql.)
 
 -- 1. Existing data unchanged (counts must match before/after)
 select 'profiles' t, count(*) from public.core_profiles

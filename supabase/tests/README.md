@@ -12,3 +12,5 @@ three migrations, and run the security and concurrency tests.
 
 Result on 2026-12-11 (SVS Phase 1): 233 passed, 0 failed (security + concurrency + svs_phase1_tests.sql).
 7. psql -f supabase/tests/svs_phase1_tests.sql after step 5.
+8. bash svs_concurrency_tests.sh (after step 7 and svs_phase2_tests.sql).
+9. bash install_verification_tests.sh — production install rehearsal (own database): preflight/baseline fingerprints, atomic failure, gates, rollback, backup + recovery.

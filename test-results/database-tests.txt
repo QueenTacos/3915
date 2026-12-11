@@ -1,4 +1,4 @@
-State 3915 — local test results, 2026-12-11T18:04Z (isolated local Postgres 16; no live database)
+State 3915 — local test results, 2026-12-11T18:26Z (isolated local Postgres 16; no live database)
 
 PASS | OWN1 Sign-up with the Owner's Gamer ID refused before Owner setup | Registration is currently closed.
 PASS | OWN2 Test domains (.invalid) refused as login domain | new row for relation "core_site_settings" violates check constraint "core_site_settings_login_domain_check"
@@ -250,6 +250,10 @@ PASS | P2-10 Unknown day rejected | Unknown schedule day.
 PASS | P2-11 Stale version rejected (two admins cannot overwrite each other) | conflict: this schedule was changed by someone else; reload and try again
 PASS | P2-12 Second "first save" of a day rejected | conflict: this schedule was changed by someone else; reload and try again
 PASS | P2-13 Admin publishes a day | 
+PASS | P2-13a Null version cannot bypass concurrency on an existing day (publish/unpublish) | conflict: this schedule was changed by someone else; reload and try again
+PASS | P2-13b Stale version rejected for publish/unpublish | conflict: this schedule was changed by someone else; reload and try again
+PASS | P2-13c Null version cannot bypass concurrency on an existing day (save) | conflict: this schedule was changed by someone else; reload and try again
+PASS | P2-13d Null version cannot overwrite an existing bag (admin edit) | conflict: this bag was changed by someone else; reload and try again
 PASS | P2-14 Day marked published | 
 PASS | P2-15 Member sees the published day | 
 PASS | P2-16 Member cannot see a draft day | 
@@ -274,4 +278,4 @@ PASS | P2-C1 Parallel first saves: one wins, the rest get a conflict | 1
 PASS | P2-C2 Parallel saves of one version: exactly one applied | 3
 PASS | P1-C3 Parallel autosaves from several sessions: exactly one applied | 6
 
-TOTAL: 273 passed, 0 failed
+TOTAL: 277 passed, 0 failed

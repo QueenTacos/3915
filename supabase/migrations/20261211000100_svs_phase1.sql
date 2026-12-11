@@ -13,6 +13,42 @@
 -- svs_scores, which stays the record of actual, manually reported scores.
 -- =============================================================================
 
+-- Runs as ONE transaction: if any statement fails, nothing from this file
+-- remains (verified locally by forcing failures; see tests/atomicity_tests.sh).
+begin;
+set local lock_timeout = '10s';
+set local statement_timeout = '120s';
+
+-- Prerequisite gate: stop (and roll back) unless the database is exactly the
+-- approved State 3915 schema without Phase 1 installed.
+do $prereq$
+declare v_missing text[] := '{}'; v_present text[] := '{}'; f text; c text;
+begin
+  if current_setting('server_version_num')::int < 150000 then raise exception 'Prerequisite failed: Postgres 15 or newer required'; end if;
+  foreach f in array array['private.fail(text,text)', 'private.bump_version()', 'private.audit_row_changes()', 'private.svs_audit()',
+      'private.audit(text,text,text,text,text,jsonb,jsonb,text,text,uuid,uuid,uuid,uuid)', 'private.is_admin()', 'private.is_member()',
+      'private.svs_require_reason_for_other(uuid)', 'private.require_reason(text)', 'private.set_context(text,uuid)', 'auth.uid()'] loop
+    if to_regprocedure(f) is null then v_missing := v_missing || f; end if;
+  end loop;
+  foreach c in array array['svs_events.id', 'svs_events.status', 'svs_events.version', 'core_profiles.user_id', 'core_profiles.account_status',
+      'core_profiles.account_class', 'core_profiles.alliance_id', 'core_alliances.id', 'core_alliances.tag', 'core_audit_log.id'] loop
+    if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = split_part(c, '.', 1) and column_name = split_part(c, '.', 2)) then
+      v_missing := v_missing || c;
+    end if;
+  end loop;
+  if not exists (select 1 from pg_roles where rolname = 'anon') or not exists (select 1 from pg_roles where rolname = 'authenticated') then v_missing := v_missing || 'roles anon/authenticated'::text; end if;
+  if cardinality(v_missing) > 0 then raise exception 'Prerequisite failed — missing: %', array_to_string(v_missing, ', '); end if;
+  foreach f in array array['public.core_state_settings', 'public.svs_bags', 'public.svs_battle_signups'] loop
+    if to_regclass(f) is not null then v_present := v_present || f; end if;
+  end loop;
+  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'svs_events' and column_name = 'battle_alliance_id') then v_present := v_present || 'svs_events.battle_alliance_id'::text; end if;
+  foreach f in array array['private.forbid_delete()', 'private.svs_event_open(uuid)', 'private.svs_check_bag_doc(jsonb)', 'public.svs_admin_save_bag(uuid,uuid,jsonb,integer,text)'] loop
+    if to_regprocedure(f) is not null then v_present := v_present || f; end if;
+  end loop;
+  if cardinality(v_present) > 0 then raise exception 'Phase 1 appears to be already (partly) installed: %', array_to_string(v_present, ', '); end if;
+end $prereq$;
+
+
 -- -----------------------------------------------------------------------------
 -- State settings (one row). Public read, administrators edit.
 -- -----------------------------------------------------------------------------
@@ -34,7 +70,7 @@ create table public.core_state_settings (
   updated_by               uuid,
   version                  int not null default 1
 );
-insert into public.core_state_settings default values;
+insert into public.core_state_settings default values;   -- before the audit trigger: the migration itself writes no audit rows
 
 create trigger core_state_settings_version before update on public.core_state_settings
   for each row execute function private.bump_version();
@@ -204,6 +240,9 @@ begin
   perform private.require_reason(p_reason);
   perform private.set_context(p_reason);
   if p_expected_version is null then
+    if exists (select 1 from public.svs_bags where event_id = p_event_id and user_id = p_user_id) then
+      perform private.fail('conflict: this bag was changed by someone else; reload and try again', 'PT409');
+    end if;
     insert into public.svs_bags (event_id, user_id, submitted) values (p_event_id, p_user_id, p_submitted)
       returning version into v_version;
   else
@@ -356,3 +395,5 @@ revoke execute on function private.svs_event_open(uuid), private.svs_check_bag_d
   private.svs_building_levels(), private.svs_troop_levels(), private.svs_schedule_days() from public, anon, authenticated, service_role;
 grant execute on function private.svs_event_open(uuid), private.svs_check_bag_doc(jsonb), private.svs_furnace_levels(),
   private.svs_building_levels(), private.svs_troop_levels(), private.svs_schedule_days() to authenticated;
+
+commit;

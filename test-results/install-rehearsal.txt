@@ -1,0 +1,31 @@
+State 3915 — production install rehearsal, 2026-12-11T18:26Z (isolated local copy; no live database)
+
+PASS | Baseline snapshot produced (30 existing tables checksummed)
+PASS | Snapshot is deterministic (two runs identical)
+PASS | Phase 2 refused before Phase 1 (prerequisite gate)
+PASS | Nothing created by the refused Phase 2
+PASS | Phase 1 failing at the last statement leaves no tables
+PASS | ...and no new column
+PASS | ...and no new functions
+PASS | ...and the fingerprint is unchanged
+PASS | Single-string execution (SQL editor style) also rolls back completely
+PASS | Mid-script failure leaves core_state_settings (created earlier in the script) rolled back too
+PASS | Fingerprint unchanged after Phase 1 (existing data, Owner, RLS, grants, functions, Transfer, auth)
+PASS | Fingerprint unchanged after Phase 2
+PASS | All 5 new tables installed
+PASS | Installation itself wrote no audit rows
+PASS | Re-running Phase 1 is refused (no double install)
+PASS | Re-running Phase 2 is refused
+PASS | Fingerprint unchanged after refused re-runs
+PASS | Runs cleanly: 20261211000100_svs_phase1_verify.sql
+PASS | Runs cleanly: 20261211000200_svs_appointments_verify.sql
+PASS | Rollback (Phase 2 then Phase 1) restores the original fingerprint
+PASS | Rollback removes all new tables
+PASS | Backup: pg_dump of public + private schemas (custom format)
+PASS | Backup: pg_dump of auth data
+PASS | Backup lists data for every public table
+PASS | Simulated damage changes the fingerprint
+PASS | Recovery: rollback + one-transaction data reload from the backup
+PASS | After rollback + restore the fingerprint matches the original exactly
+PASS | Data reload refuses to run before the rollbacks
+TOTAL: 28 passed, 0 failed
