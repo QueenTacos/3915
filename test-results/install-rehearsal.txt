@@ -1,5 +1,10 @@
-State 3915 — production install rehearsal, 2026-12-11T18:26Z (isolated local copy; no live database)
+State 3915 — production install + recovery rehearsal, 2026-12-11T19:03Z
+Isolated local copy. All install/rollback/backup/recovery commands run as 'hosted_pg', a NON-superuser role equivalent to Supabase's hosted 'postgres' (table owner; cannot SET session_replication_role).
 
+PASS | Restricted role: not a superuser
+PASS | Restricted role: cannot SET session_replication_role (same as hosted Supabase)
+PASS | Restricted role: SET session_replication_role is refused
+PASS | All public tables owned by the restricted role (as in production)
 PASS | Baseline snapshot produced (30 existing tables checksummed)
 PASS | Snapshot is deterministic (two runs identical)
 PASS | Phase 2 refused before Phase 1 (prerequisite gate)
@@ -28,4 +33,9 @@ PASS | Simulated damage changes the fingerprint
 PASS | Recovery: rollback + one-transaction data reload from the backup
 PASS | After rollback + restore the fingerprint matches the original exactly
 PASS | Data reload refuses to run before the rollbacks
-TOTAL: 28 passed, 0 failed
+PASS | After recovery every trigger is enabled again
+PASS | (sanity) audit log readable after recovery
+PASS | Broken backup file: reload fails
+PASS | ...and the database is exactly as before the failed reload
+PASS | ...and no trigger was left disabled
+TOTAL: 37 passed, 0 failed

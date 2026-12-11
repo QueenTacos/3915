@@ -6,6 +6,7 @@
 --
 -- Covers: deterministic checksums of every existing public table, Owner
 -- identity and permissions, administrators, RLS flags and policies, triggers,
+-- constraints and indexes,
 -- table and column privileges, function definitions/security/permissions,
 -- Transfer data, and authentication account counts.
 -- =============================================================================
@@ -48,6 +49,16 @@ triggers as (
          count(*) || ' / ' || md5(string_agg(c.relname || ':' || tg.tgname || ':' || pg_get_triggerdef(tg.oid), ',' order by c.relname, tg.tgname)) as value
     from pg_trigger tg join pg_class c on c.oid = tg.tgrelid join pg_namespace n on n.oid = c.relnamespace
    where not tg.tgisinternal and n.nspname = 'public' and c.relname not in (select t from new_tables)),
+constraints as (
+  select 'constraints (keys, checks, foreign keys)' as check_name,
+         count(*) || ' / ' || md5(string_agg(cl.relname || ':' || c.conname || ':' || pg_get_constraintdef(c.oid), ',' order by cl.relname, c.conname)) as value
+    from pg_constraint c join pg_class cl on cl.oid = c.conrelid join pg_namespace n on n.oid = cl.relnamespace
+   where n.nspname = 'public' and cl.relname not in (select t from new_tables)
+     and c.conname <> 'svs_events_battle_alliance_id_fkey'),
+indexes as (
+  select 'indexes' as check_name,
+         count(*) || ' / ' || md5(string_agg(indexdef, ',' order by tablename, indexname)) as value
+    from pg_indexes where schemaname = 'public' and tablename not in (select t from new_tables)),
 table_grants as (
   select 'table privileges' as check_name,
          count(*) || ' / ' || md5(string_agg(concat_ws('|', table_name, grantee, privilege_type), ',' order by table_name, grantee, privilege_type)) as value
@@ -76,7 +87,7 @@ auth_counts as (
          || (select md5(coalesce(string_agg(id || ':' || coalesce(email, '') || ':' || created_at, ',' order by id), '')) from auth.users) as value),
 all_checks as (
   select * from table_sums union all select * from owner_check union all select * from admins union all select * from rls
-  union all select * from policies union all select * from triggers union all select * from table_grants union all select * from column_grants
+  union all select * from policies union all select * from triggers union all select * from constraints union all select * from indexes union all select * from table_grants union all select * from column_grants
   union all select * from functions union all select * from transfer union all select * from auth_counts)
 select check_name, value from all_checks
 union all

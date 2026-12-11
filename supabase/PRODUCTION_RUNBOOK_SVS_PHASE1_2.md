@@ -1,8 +1,10 @@
 # SVS Phase 1 + 2 — production runbook
 
-Status: **awaiting approval — do not run yet.** Everything below has been
-rehearsed only on an isolated local copy (`tests/install_verification_tests.sh`,
-28/28 passed). Nothing has been applied to the live database, pushed or deployed.
+Status: **in progress — step 1.** Everything below has been rehearsed on an
+isolated local copy (`tests/install_verification_tests.sh`, 37/37 passed) with
+every install, rollback, backup and recovery command run as a NON-superuser
+role that has the same rights as Supabase's hosted `postgres` role (table
+owner; cannot set `session_replication_role`). Nothing has been applied to the live database, pushed or deployed.
 
 We go **one step at a time**: after each step you send the result, we check it
 together, and only then continue. If any step does not give the expected result,
@@ -54,7 +56,7 @@ projects take their own `pg_dump` backups. This costs nothing:
 ## Steps
 | # | Action | Expected result |
 |---|---|---|
-| 1 | Ask everyone (admins included) not to use the website until step 9. | — |
+| 1 | Ask everyone (admins included) not to use the website until step 9; run `verify/01_write_pause_check.sql` (read-only). | every row **OK** |
 | 2 | SQL editor: run `verify/00_preflight_schema_check.sql` (read-only). | every row **OK** |
 | 3 | Take the backup (section above). | 29 table data entries |
 | 4 | SQL editor: run `verify/00_baseline_snapshot.sql` (read-only). Download the result as CSV ("BEFORE"). | one row per check + a FINGERPRINT |
@@ -78,11 +80,20 @@ measures, but admin page visits update `core_admins.last_active_at`, hence step 
 | A migration fails | Nothing to undo (atomic). Send me the error; we fix and retry from that step. |
 | Website problem after step 10 | Vercel → project 3915 → Deployments → previous deployment → **Promote to Production**. |
 | New features must be removed | Export the new tables if wanted (queries at the top of each rollback file), run `rollback/20261211000200_svs_appointments_rollback.sql`, then `rollback/20261211000100_svs_phase1_rollback.sql`, then run the baseline snapshot: FINGERPRINT must equal BEFORE. |
-| Snapshot shows EXISTING data changed (last resort) | After both rollbacks: `pg_restore --data-only -n public -f restore_data.sql s3915_app_BEFORE.dump`, then `psql "<connection string>" -f recovery/restore_public_data.sql` (one transaction: all tables reloaded exactly, or nothing changes). Re-run the snapshot: FINGERPRINT must equal BEFORE. |
+| Snapshot shows EXISTING data changed (last resort) | After both rollbacks: `pg_restore --data-only -n public -f restore_data.sql s3915_app_BEFORE.dump`, then, in the same folder, `psql "<connection string>" -f restore_public_data.sql` (copy of `recovery/restore_public_data.sql`). Re-run the snapshot: FINGERPRINT must equal BEFORE. |
 
-A full `pg_restore --clean` of the schemas is deliberately **not** used: the
-rehearsal showed it fails on the auth trigger that depends on
-`private.handle_new_auth_user()`. Schema is restored by the rollback scripts
-(proven identical by the fingerprint) and data by the one-transaction reload.
-Auth accounts are never touched by these migrations; the auth backup is kept
-only as an extra safeguard.
+How the data reload works within hosted permissions: in ONE transaction it
+sets aside the public foreign keys (remembering their exact definitions),
+pauses only user-defined triggers (`ALTER TABLE … DISABLE TRIGGER USER`),
+empties the public tables, loads the backup, re-enables the triggers and
+re-creates every foreign key with its original name and definition — which
+re-checks every row. All of these are rights the table owner already has; no
+superuser setting, extra grant or security change is used. If anything fails,
+nothing changes (rehearsed: a deliberately broken backup file left the
+database and every trigger exactly as before).
+
+Not used, by design: `session_replication_role` (not permitted on hosted
+Supabase — confirmed in step 1) and a full `pg_restore --clean` of the schemas
+(fails on the auth trigger that depends on `private.handle_new_auth_user()`).
+Auth accounts are never touched by these migrations; the auth backup is an
+extra safeguard only.

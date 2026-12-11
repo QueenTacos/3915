@@ -1,4 +1,4 @@
-State 3915 — local test results, 2026-12-11T18:26Z (isolated local Postgres 16; no live database)
+State 3915 — local test results, 2026-12-11T19:03Z (isolated local Postgres 16; no live database)
 
 PASS | OWN1 Sign-up with the Owner's Gamer ID refused before Owner setup | Registration is currently closed.
 PASS | OWN2 Test domains (.invalid) refused as login domain | new row for relation "core_site_settings" violates check constraint "core_site_settings_login_domain_check"
