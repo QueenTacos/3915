@@ -31,6 +31,16 @@ fingerprint (below) being identical before and after.
 - **Lock timeout.** If a table is busy for more than 10 seconds the migration
   stops cleanly instead of waiting.
 
+## Known cosmetic difference (documented 2026-12-13)
+The production functions were installed from files with Windows line endings.
+`verify/00_function_diagnostic.sql` showed all 111 public/private functions are
+identical to the approved migrations apart from CR characters (no code,
+security, missing or extra differences). The preflight function fingerprint
+now ignores CR characters only; nothing in production was changed. The
+migrations' own prerequisite gates check names and signatures, not code text,
+so they were unaffected. The before/after baseline snapshot compares the
+database with itself, so it is also unaffected.
+
 ## Recoverable backup without paid services
 The Free plan has no restorable dashboard backups; Supabase recommends Free
 projects take their own `pg_dump` backups. This costs nothing:

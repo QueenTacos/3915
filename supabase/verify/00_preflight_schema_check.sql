@@ -6,6 +6,12 @@
 -- investigated before going further — nothing is installed until all rows are OK.
 -- (Each migration also re-checks its own prerequisites and stops, changing
 -- nothing, if they are not met.)
+--
+-- Line endings: the production functions were installed from files with
+-- Windows line endings (CR LF); 00_function_diagnostic.sql showed all 111 are
+-- identical apart from that (2026-12-13). The function fingerprint therefore
+-- ignores CR characters only. Names, arguments, SECURITY DEFINER flags and
+-- every other character of every function body are still compared.
 -- =============================================================================
 with expected(check_name, value) as (values
   ('public tables', '29 / 0c59fc207e38c205deb07c12b1c734f0'),
@@ -16,7 +22,7 @@ with expected(check_name, value) as (values
 actual(check_name, value) as (
 select 'public tables', count(*) || ' / ' || md5(string_agg(tablename, ',' order by tablename)) from pg_tables where schemaname='public'
 union all select 'public columns', count(*) || ' / ' || md5(string_agg(table_name||'.'||column_name||':'||data_type||':'||is_nullable, ',' order by table_name, column_name)) from information_schema.columns where table_schema='public'
-union all select 'functions public+private', count(*) || ' / ' || md5(string_agg(concat_ws('|', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), p.prosecdef, md5(p.prosrc)), ',' order by n.nspname, p.proname, pg_get_function_identity_arguments(p.oid))) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname in ('public','private')
+union all select 'functions public+private', count(*) || ' / ' || md5(string_agg(concat_ws('|', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), p.prosecdef, md5(replace(p.prosrc, chr(13), ''))), ',' order by n.nspname, p.proname, pg_get_function_identity_arguments(p.oid))) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname in ('public','private')
 union all select 'rls policies', count(*) || ' / ' || md5(string_agg(concat_ws('|', tablename, policyname, permissive, roles::text, cmd, qual, with_check), ',' order by tablename, policyname)) from pg_policies where schemaname='public'
 union all select 'triggers', count(*) || ' / ' || md5(string_agg(c.relname||':'||tg.tgname||':'||pg_get_triggerdef(tg.oid), ',' order by c.relname, tg.tgname)) from pg_trigger tg join pg_class c on c.oid=tg.tgrelid join pg_namespace n on n.oid=c.relnamespace where not tg.tgisinternal and n.nspname='public'
   union all select 'postgres version >= 15', (current_setting('server_version_num')::int >= 150000)::text
