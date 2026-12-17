@@ -24,6 +24,7 @@ create table auth.users (
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );
+create table auth.identities (id uuid primary key default gen_random_uuid(), user_id uuid not null, provider text);
 create table auth.sessions (id uuid primary key default gen_random_uuid(), user_id uuid not null, aal text);
 create table auth.refresh_tokens (id bigserial primary key, user_id varchar(255), revoked boolean default false, session_id uuid);
 create table auth.mfa_factors (id uuid primary key default gen_random_uuid(), user_id uuid not null, factor_type text);

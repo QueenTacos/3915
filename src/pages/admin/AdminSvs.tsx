@@ -1,39 +1,52 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase, rpc, errText } from "../../lib/supabase";
-import { ErrorLine, utc, useReason } from "../../components/ui";
+import { ErrorLine, utc, useReason, Modal } from "../../components/ui";
+import { useStateSettings } from "../../lib/stateSettings";
+import { FURNACE_LEVELS, BUILDING_LEVELS, computeBagPoints, countSelectedSlots, bagSubmissionIsComplete, fmtNum, type BagDoc } from "../../lib/svsBag";
+import { BagWizard } from "../member/SvsBag";
+import { AdminSchedule } from "./AdminSchedule";
 import { AdminShell } from "./Admin";
 
 type Ev = { id: string; title: string; opponent_state: number | null; prep_starts_at: string | null; battle_starts_at: string | null; ends_at: string | null;
-  status: string; public_notes: string | null; score_entry_open: boolean; version: number };
+  status: string; public_notes: string | null; score_entry_open: boolean; battle_alliance_id: string | null; version: number };
+type SubRow = { user_id: string; submitted: BagDoc | null; draft: BagDoc | null; submitted_at: string | null };
+type SigRow = { user_id: string; alliance_id: string | null; participation: string; furnace_level: string };
 
 export function AdminSvs() {
   const [events, setEvents] = useState<Ev[]>([]); const [ev, setEv] = useState("");
-  const [types, setTypes] = useState<{ key: string; label: string; unit: string }[]>([]);
-  const [rules, setRules] = useState<{ id: string; event_id: string | null; day_number: number | null; item_key: string; points_per_unit: number; version: number }[]>([]);
-  const [members, setMembers] = useState<{ user_id: string; ingame_name: string; gamer_id: string }[]>([]);
-  const [player, setPlayer] = useState(""); const [bag, setBag] = useState<{ item_key: string; quantity: number; version: number }[]>([]);
+  const [tick, setTick] = useState(0); const settings = useStateSettings(tick);
+  const [alliances, setAlliances] = useState<{ id: string; tag: string }[]>([]);
+  const [subs, setSubs] = useState<SubRow[]>([]); const [sigs, setSigs] = useState<SigRow[]>([]); const [editBag, setEditBag] = useState("");
+  const [members, setMembers] = useState<{ user_id: string; ingame_name: string; gamer_id: string; alliance_id: string | null }[]>([]);
+  const [player, setPlayer] = useState("");
   const [note, setNote] = useState<{ note: string; version: number } | null>(null);
   const [board, setBoard] = useState<{ score_id: string; user_id: string; ingame_name: string; alliance_tag: string | null; day_number: number; points: number; version: number }[]>([]);
   const [err, setErr] = useState(""); const reason = useReason();
   const [ne, setNe] = useState({ title: "", opponent: "", prep: "", battle: "", ends: "" });
-  const [day, setDay] = useState({ n: "1", title: "", starts: "", ends: "" }); const [it, setIt] = useState({ key: "", label: "", unit: "count" });
-  const [rule, setRule] = useState({ item: "", day: "", ppu: "", scope: "default" });
+  const [day, setDay] = useState({ n: "1", title: "", starts: "", ends: "" });
 
   const load = useCallback(async () => {
     const e = ((await supabase.from("svs_events").select("*").order("prep_starts_at", { ascending: false })).data as Ev[]) ?? [];
     setEvents(e); if (!ev && e[0]) setEv(e[0].id);
-    setTypes((await supabase.from("svs_bag_item_types").select("key,label,unit").order("sort_order")).data ?? []);
-    setRules((await supabase.from("svs_scoring_rules").select("*")).data ?? []);
-    setMembers((await supabase.from("core_profiles").select("user_id,ingame_name,gamer_id").eq("account_class", "state_member").eq("account_status", "active").order("ingame_name")).data ?? []);
+    setAlliances((await supabase.from("core_alliances").select("id,tag").order("tag")).data ?? []);
+    setMembers((await supabase.from("core_profiles").select("user_id,ingame_name,gamer_id,alliance_id").eq("account_class", "state_member").eq("account_status", "active").order("ingame_name")).data ?? []);
   }, [ev]);
   useEffect(() => { load(); }, [load]);
   const loadPlayer = useCallback(async () => {
     if (ev) setBoard(await rpc("svs_scoreboard", { p_event_id: ev }).catch(() => []) as typeof board);
+    if (ev) {
+      setSubs(((await supabase.from("svs_bags").select("user_id,submitted,draft,submitted_at").eq("event_id", ev)).data as SubRow[]) ?? []);
+      setSigs(((await supabase.from("svs_battle_signups").select("user_id,alliance_id,participation,furnace_level").eq("event_id", ev)).data as SigRow[]) ?? []);
+    }
     if (!player) return;
-    setBag((await supabase.from("svs_bag_items").select("item_key,quantity,version").eq("user_id", player)).data ?? []);
     setNote((await supabase.from("svs_bag_admin_notes").select("note,version").eq("user_id", player).maybeSingle()).data);
   }, [player, ev]);
   useEffect(() => { loadPlayer(); }, [loadPlayer]);
+  const schedMembers = useMemo(() => members.map((m) => ({ id: m.user_id, name: m.ingame_name })), [members]);
+  const allianceOf = useMemo(() => Object.fromEntries(members.map((m) => [m.user_id, alliances.find((a) => a.id === m.alliance_id)?.tag ?? ""]).filter(([, t]) => t)), [members, alliances]);
+  const schedSubs = useMemo(() => Object.fromEntries(subs.filter((x) => x.submitted).map((x) => [x.user_id, x.submitted!])), [subs]);
+  const [st, setSt] = useState({ n: "", f: "", b: "" });
+  useEffect(() => { if (settings) setSt({ n: String(settings.state_number), f: settings.max_furnace_level, b: settings.max_troop_building_level }); }, [settings]);
   const go = (p: PromiseLike<{ error: { message: string } | null }> | Promise<unknown>) =>
     Promise.resolve(p).then((r) => { const e = (r as { error?: { message: string } | null })?.error; if (e) setErr(e.message); else setErr(""); load(); loadPlayer(); })
       .catch((e) => setErr(errText(e)));
@@ -67,31 +80,42 @@ export function AdminSvs() {
           <button onClick={() => go(supabase.from("svs_event_days").insert({ event_id: cur.id, day_number: Number(day.n), title: day.title, starts_at: iso(day.starts), ends_at: iso(day.ends) }))}>Add</button></div>}
       </div>
       <div className="card">
-        <h2>Bag items and scoring</h2>
-        <div className="row"><input placeholder="key (e.g. speedup_min)" value={it.key} onChange={(e) => setIt({ ...it, key: e.target.value })} />
-          <input placeholder="Label" value={it.label} onChange={(e) => setIt({ ...it, label: e.target.value })} />
-          <input placeholder="Unit" value={it.unit} onChange={(e) => setIt({ ...it, unit: e.target.value })} />
-          <button onClick={() => go(supabase.from("svs_bag_item_types").insert(it))}>Add item</button></div>
-        <div className="row" style={{ marginTop: 6 }}>
-          <select value={rule.item} onChange={(e) => setRule({ ...rule, item: e.target.value })}><option value="">Item…</option>{types.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}</select>
-          <select value={rule.scope} onChange={(e) => setRule({ ...rule, scope: e.target.value })}><option value="default">Default (all events)</option><option value="event">This event only</option></select>
-          <input placeholder="Day (blank = any)" value={rule.day} onChange={(e) => setRule({ ...rule, day: e.target.value })} />
-          <input placeholder="Points per unit" value={rule.ppu} onChange={(e) => setRule({ ...rule, ppu: e.target.value })} />
-          <button onClick={() => go(supabase.from("svs_scoring_rules").insert({ item_key: rule.item, event_id: rule.scope === "event" ? ev : null, day_number: rule.day === "" ? null : Number(rule.day), points_per_unit: Number(rule.ppu) }))}>Add rule</button></div>
-        <table className="simple" style={{ marginTop: 6 }}><thead><tr><th>Item</th><th>Scope</th><th>Day</th><th>Points / unit</th></tr></thead><tbody>
-          {rules.map((r) => <tr key={r.id}><td>{types.find((t) => t.key === r.item_key)?.label}</td><td>{r.event_id ? events.find((e) => e.id === r.event_id)?.title : "Default"}</td><td>{r.day_number ?? "any"}</td>
-            <td><input type="number" defaultValue={r.points_per_unit} onBlur={(e) => Number(e.target.value) !== Number(r.points_per_unit) && go(supabase.from("svs_scoring_rules").update({ points_per_unit: Number(e.target.value), version: r.version }).eq("id", r.id))} /></td></tr>)}
-        </tbody></table>
+        <h2>State settings</h2>
+        <div className="row">
+          <label>State number<input type="number" value={st.n} onChange={(e) => setSt({ ...st, n: e.target.value })} style={{ width: 110 }} /></label>
+          <label>Max furnace level<select value={st.f} onChange={(e) => setSt({ ...st, f: e.target.value })}>{FURNACE_LEVELS.map((l) => <option key={l}>{l}</option>)}</select></label>
+          <label>Max troop building level<select value={st.b} onChange={(e) => setSt({ ...st, b: e.target.value })}>{BUILDING_LEVELS.map((l) => <option key={l}>{l}</option>)}</select></label>
+          <button style={{ alignSelf: "end" }} disabled={!settings} onClick={() => go(supabase.from("core_state_settings").update({ state_number: Number(st.n), max_furnace_level: st.f, max_troop_building_level: st.b, version: settings!.version }).eq("singleton", true)).then(() => setTick((t) => t + 1))}>Save settings</button>
+        </div>
       </div>
+      {cur && <div className="card">
+        <h2>Submissions — {cur.title}</h2>
+        <label style={{ maxWidth: 320 }}>Designated SVS battle alliance<select value={cur.battle_alliance_id ?? ""} onChange={(e) => go(supabase.from("svs_events").update({ battle_alliance_id: e.target.value || null, version: cur.version }).eq("id", cur.id))}>
+          <option value="">Not designated</option>{alliances.map((a) => <option key={a.id} value={a.id}>{a.tag}</option>)}</select></label>
+        <p className="muted">Estimated points are calculated from bags and are separate from actual reported scores.</p>
+        <div style={{ overflowX: "auto" }}><table className="simple"><thead><tr><th>Member</th><th>Bag</th><th>Time slots</th><th>Est. points</th><th>Signup</th><th>Furnace</th><th /></tr></thead><tbody>
+          {members.map((m) => { const b = subs.find((x) => x.user_id === m.user_id); const g = sigs.find((x) => x.user_id === m.user_id); const sub = b?.submitted;
+            return <tr key={m.user_id}><td>{m.ingame_name}</td>
+              <td>{sub ? <span className="badge b-yes">SUBMITTED</span> : b?.draft ? <span className="badge b-pending">DRAFT</span> : <span className="badge b-no">MISSING</span>}</td>
+              <td>{sub ? `${countSelectedSlots(sub).n}${bagSubmissionIsComplete(sub) ? "" : " (incomplete)"}` : "—"}</td>
+              <td>{sub ? fmtNum(computeBagPoints(sub.values).total) : "—"}</td>
+              <td>{g ? (g.participation === "TRAVELING" ? "Traveling" : "Staying") : <span className="badge b-no">MISSING</span>}</td>
+              <td>{g?.furnace_level ?? "—"}</td>
+              <td><button className="secondary" onClick={() => setEditBag(m.user_id)}>{sub ? "Edit bag" : "Enter bag"}</button></td></tr>; })}
+        </tbody></table></div>
+      </div>}
+      {cur && <>
+        <h2>Position appointments — {cur.title}</h2>
+        <AdminSchedule eventId={cur.id} open={cur.status === "scheduled" || cur.status === "active"}
+          members={schedMembers} subs={schedSubs} allianceOf={allianceOf} stateNumber={settings?.state_number ?? 3915} />
+      </>}
+      {editBag && cur && <Modal title={`Bag — ${members.find((m) => m.user_id === editBag)?.ingame_name ?? ""}`} onClose={() => setEditBag("")}>
+        <BagWizard eventId={cur.id} userId={editBag} open={false} adminEdit onDone={() => { setEditBag(""); loadPlayer(); }} />
+      </Modal>}
       <div className="card">
         <h2>Player data (every change to another player needs a reason)</h2>
         <select value={player} onChange={(e) => setPlayer(e.target.value)}><option value="">Choose a member…</option>{members.map((m) => <option key={m.user_id} value={m.user_id}>{m.ingame_name} ({m.gamer_id})</option>)}</select>
         {player && <>
-          <table className="simple" style={{ marginTop: 6 }}><thead><tr><th>Bag item</th><th>Quantity</th><th /></tr></thead><tbody>
-            {types.map((t) => { const b = bag.find((x) => x.item_key === t.key); return <tr key={t.key}><td>{t.label}</td><td>{b?.quantity ?? "—"}</td>
-              <td><button className="secondary" onClick={() => { const v = prompt(`New quantity for ${t.label}`, String(b?.quantity ?? "")); if (v === null) return;
-                reason.ask(`Change ${t.label}`, (r) => rpc("svs_admin_set_bag_item", { p_user_id: player, p_item_key: t.key, p_quantity: Number(v), p_expected_version: b?.version ?? null, p_reason: r }).then(loadPlayer)); }}>Edit</button></td></tr>; })}
-          </tbody></table>
           <p><b>Confidential bag note:</b> {note?.note ?? <span className="muted">none</span>}{" "}
             <button className="secondary" onClick={() => { const v = prompt("Note (administrators only)", note?.note ?? ""); if (!v) return;
               reason.ask("Save bag note", (r) => rpc("svs_admin_set_bag_note", { p_user_id: player, p_note: v, p_expected_version: note?.version ?? null, p_reason: r }).then(loadPlayer)); }}>Edit note</button></p>
