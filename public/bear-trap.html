@@ -1,0 +1,106 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>State 3915 · Bear Trap March Planner</title><style> *{box-sizing:border-box}body{margin:0;background:#100d1c;color:#eaf2ff;font:16px system-ui}main{max-width:1050px;margin:auto;padding:24px}section{background:#201932;border:1px solid #453652;border-radius:16px;padding:20px;margin:16px 0}h1{margin-bottom:4px}p,small{color:#b9cbe0}label{display:block;margin:12px 0}input,select,button{font:inherit;padding:10px;border-radius:8px;border:1px solid #52647b;background:#100d1c;color:#fff}input,select{width:100%;margin-top:5px}button{cursor:pointer;background:#284967;margin:5px 5px 5px 0} .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;white-space:nowrap}th,td{text-align:right;padding:12px 8px;border-bottom:1px solid #453652}th:first-child,td:first-child{text-align:left}th small{display:block;font-weight:normal;font-size:11px;margin-top:5px} .ideal{color:#b9cbe0;font-weight:normal} td small{display:block;margin-top:5px}td{vertical-align:top}tfoot{font-weight:bold;color:#a9e6ff} .warn{color:#ffd28b} .good{color:#8ce5ad}.bad{color:#ff9c9c} [hidden]{display:none!important}a{color:#73e8fa;font-weight:600;text-decoration:none}a:hover{text-decoration:underline}#copy{background:#a71961}h2{font-size:1.18rem}input:focus,select:focus{outline:2px solid #22d3ee}@media(max-width:600px){main{padding:16px 10px}section{padding:14px}h1{font-size:1.45rem}.grid{gap:0}label{margin:7px 0}}</style><main><a href="/">← State 3915 home</a><h1>🐻 Bear Trap March Planner</h1><p>Personal rally first · Join limits apply only to joining squads</p><section><h2>Rally Join Limit</h2>
+<div class="grid"><label>Is there a rally join limit?<select id="limited"><option value="yes">Yes</option><option value="no">No</option></select></label>
+<label id="limitField">Maximum troops per joining march<input id="limit" type="number" min="1" step="1" value="105000" inputmode="numeric"></label></div>
+<small id="limitHint" role="status"></small></section><section><h2>Troop Ratios</h2><label>Distribution<select id="mode"><option value="custom">Custom ratios</option><option value="even">Even marksmen split</option></select></label><div id="controls"><h3>Personal rally</h3><div class="grid"><label>Infantry %<input id="ownI" type="number" min="0" max="100" step="any" value="1"></label><label>Lancers %<input id="ownL" type="number" min="0" max="100" step="any" value="1"></label><label>Marksmen %<input id="ownM" type="number" min="0" max="100" step="any" value="98"></label></div><small id="ownTotal" role="status"></small><h3>Joining squads</h3><div class="grid"><label>Infantry %<input id="joinI" type="number" min="0" max="100" step="any" value="20"></label><label>Lancers %<input id="joinL" type="number" min="0" max="100" step="any" value="20"></label><label>Marksmen %<input id="joinM" type="number" min="0" max="100" step="any" value="60"></label></div><small id="joinTotal" role="status"></small></div></section><section><h2>Troop Inventory</h2><p>Enter available troops of each type. Leave blank to show ideal requirements only. Enter 0 if you have none.</p><div class="grid"><label>Infantry troops<input id="invI" type="number" min="0" step="1"></label><label>Lancer troops<input id="invL" type="number" min="0" step="1"></label><label>Marksmen troops<input id="invM" type="number" min="0" step="1"></label></div><div id="comparison" class="scroll"></div></section><section><div class="grid"><label>Player name (optional)<input id="name" placeholder="In-game name"></label><label>Your full march capacity<input id="cap" type="number" min="1" max="10000000" step="1" value="150000"></label><label>Regular marches (including main)<select id="marches"><option>4</option><option>5</option><option selected>6</option></select></label><label>Bonus march<select id="bonus"><option value="1">Yes (+1)</option><option value="0">No</option></select></label></div><small id="status" role="status">Changes are saved automatically on this browser.</small></section><section><h2>Hero Assignments</h2><p>Type the full lineup for each march. Leave a field blank to use its suggested lineup, or type “No heroes” to send troops alone.</p><div class="grid"><label id="heroRow0"><span id="heroTitle0">Main rally</span><input id="hero0" maxlength="80" placeholder="Optional"></label><label id="heroRow1"><span id="heroTitle1">Join 1</span><input id="hero1" maxlength="80" placeholder="Jessie + 2 heroes"></label><label id="heroRow2"><span id="heroTitle2">Join 2</span><input id="hero2" maxlength="80" placeholder="Jasser + 2 heroes"></label><label id="heroRow3"><span id="heroTitle3">Join 3</span><input id="hero3" maxlength="80" placeholder="Seo-yoon + 2 heroes"></label><label id="heroRow4"><span id="heroTitle4">Join 4</span><input id="hero4" maxlength="80" placeholder="No heroes"></label><label id="heroRow5"><span id="heroTitle5">Join 5</span><input id="hero5" maxlength="80" placeholder="No heroes"></label><label id="heroRow6"><span id="heroTitle6">Bonus</span><input id="hero6" maxlength="80" placeholder="No heroes"></label></div></section><section><h2 id="heading"></h2><h3>Current / Ideal March Breakdown</h3><p>Infantry / Lancers / Marksmen</p><div class="scroll"><table><thead><tr><th>March</th><th>Infantry<small>Current / Ideal</small></th><th>Lancers<small>Current / Ideal</small></th><th>Marksmen<small>Current / Ideal</small></th><th>Total<small>Current / Ideal</small></th></tr></thead><tbody id="rows"></tbody><tfoot id="totals"></tfoot></table></div><p id="note"></p><div id="adjusted" class="scroll"></div><button id="copy">Copy breakdown</button><button id="reset">Reset settings</button></section><small>Settings are stored locally using browser localStorage. No sign-in required. Reset your settings after using a shared device.</small></main><script>
+const defaults={'mode': 'custom', 'ownI': '1', 'ownL': '1', 'ownM': '98', 'joinI': '20', 'joinL': '20', 'joinM': '60'};for(let k=0;k<=6;k++)defaults['hero'+k]='';
+const ids=[...Object.keys(defaults),'limited','limit','name','cap','marches','bonus','invI','invL','invM'], el=id=>document.getElementById(id), key='bear-trap-planner-v1', fmt=n=>n.toLocaleString('en-US');let output='';try{const saved=JSON.parse(localStorage.getItem(key)||'null');if(saved)ids.forEach(id=>{if(saved[id]!=null)el(id).value=saved[id]});}catch(e){}
+function split(size,percent){
+ const exact=percent.map(x=>x*size/100), units=exact.map(Math.floor);
+ const order=[0,1,2].sort((a,b)=>(exact[b]-units[b])-(exact[a]-units[a]));
+ for(let k=0,n=size-units.reduce((a,b)=>a+b);k<n;k++)units[order[k]]++;
+ return units;
+}
+function update(){
+const custom=el('mode').value==='custom';
+el('controls').hidden=!custom;
+function readRatio(prefix){
+ const values=['I','L','M'].map(k=>el(prefix+k).value);
+ const nums=values.map(Number), sum=nums.reduce((a,b)=>a+b);
+ const valid=values.every(v=>v!=='')&&nums.every(x=>x>=0&&x<=100)&&Math.abs(sum-100)<1e-9;
+ const msg=el(prefix+'Total');
+ msg.className=valid?'good':'bad';
+ msg.textContent=valid?'Total 100%':'Total '+fmt(sum)+'% · Enter three percentages adding up to 100%.';
+ return valid?nums:null;
+}
+const own=readRatio('own'), join=readRatio('join'), invalidRatio=custom&&(!own||!join);
+
+const limited=el('limited').value==='yes';
+el('limitField').hidden=el('limit').disabled=!limited;
+const limit=limited?Number(el('limit').value):null;
+const invalidLimit=limited&&(!Number.isSafeInteger(limit)||limit<1);
+el('limitHint').textContent=invalidLimit?'Enter a whole number greater than zero.':limited?'The limit applies only to joining marches. Your main rally keeps its full capacity.':'Each joining march can use your full march capacity.';
+el("comparison").innerHTML="";el("adjusted").innerHTML="";const cap=Number(el('cap').value), regular=Number(el('marches').value), bonus=Number(el('bonus').value), count=regular+bonus;
+for(let k=1;k<=5;k++)el('heroRow'+k).hidden=k>=regular;
+el('heroRow6').hidden=!bonus;
+el('heroTitle6').textContent='Bonus (Join '+regular+')';
+try{localStorage.setItem(key,JSON.stringify(Object.fromEntries(ids.map(id=>[id,el(id).value]))));el('status').textContent='Settings saved on this browser.'}catch(e){el('status').textContent='Local saving unavailable in this browser.'}if(invalidRatio||invalidLimit||!Number.isSafeInteger(cap)||cap<1||cap>10000000){el('heading').textContent=invalidRatio?'Each troop ratio must total 100%':invalidLimit?'Enter a valid rally join limit':'Enter a valid march capacity';el('rows').innerHTML='';el('totals').innerHTML='';el('note').textContent='';el('copy').disabled=true;return}el('copy').disabled=false;const i=Math.round(cap*.01),j=limited?Math.min(limit,cap):cap,ji=Math.round(j*.01),jl=Math.round(j*.01);const mm=j-ji-jl;const rows=[['Main rally',...(custom?split(cap,own):[i,cap-i-mm,mm]),cap]];const joining=custom?split(j,join):[ji,jl,mm];const fallback=['','Jessie + 2 heroes','Jasser + 2 heroes','Seo-yoon + 2 heroes','No heroes','No heroes','No heroes'];
+const lineup=fallback.map((v,k)=>el('hero'+k).value.trim()||v);
+if(lineup[0])rows[0][0]+=' — '+lineup[0];
+for(let k=1;k<regular;k++)rows.push(['Join '+k+' — '+lineup[k],...joining,j]);
+if(bonus)rows.push(['Bonus (Join '+regular+') — '+lineup[6],...joining,j]);
+const escapeLabel=v=>v.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const total=['Total',0,0,0,0];rows.forEach(r=>{for(let k=1;k<5;k++)total[k]+=r[k]});const html=r=>'<tr>'+r.map((v,k)=>'<td>'+(k?fmt(v):v)+'</td>').join('')+'</tr>';el('heading').textContent=count+'-march breakdown';const cell=r=>'<div>Infantry: '+fmt(r[1])+'</div><div>Lancers: '+fmt(r[2])+'</div><div>Marksmen: '+fmt(r[3])+'</div><strong>Total: '+fmt(r[4])+'</strong><small>Ratio: '+(r[4]?r.slice(1,4).map(v=>(100*v/r[4]).toFixed(2)).join(' / '):'—')+'</small>'; const pair=(r,a)=>'<tr><td>'+escapeLabel(r[0])+'</td><td>'+cell(r)+'</td><td>'+(a?cell(a):'Enter troop inventory')+'</td></tr>';const combined=(r,a)=>'<tr><td>'+escapeLabel(r[0])+(a?'<small>Ratio: '+(a[4]?a.slice(1,4).map(v=>(100*v/a[4]).toFixed(2)).join(' / '):'—')+'</small>':'')+'</td>'+r.slice(1).map((v,k)=>'<td><span class="'+(!a?'ideal':a[k+1]===v?'good':a[k+1]<v?'bad':'warn')+'">'+(a?fmt(a[k+1]):'—')+'</span><span class="ideal"> / '+fmt(v)+'</span></td>').join('')+'</tr>';el('rows').innerHTML=rows.map(r=>combined(r,null)).join('');el('totals').innerHTML=combined(total,null);el('note').textContent='Ideal marksmen · Main '+fmt(rows[0][3])+' · Each join '+fmt(rows[1][3])+(limited&&cap<limit?' · Joining marches reduced to your march capacity.':'');const shortName=(r,k)=>k===0?'Main':r[0].startsWith('Bonus')?'Bonus':'Join '+k;
+const tableText=rs=>{const data=rs.map((r,k)=>[shortName(r,k),...r.slice(1,4).map(fmt)]);const header=['March','INF','LAN','MM'];const widths=header.map((v,k)=>Math.max(v.length,...data.map(r=>r[k].length)));return '```text\n'+[header,...data].map(r=>r.map((v,k)=>k===0?v.padEnd(widths[k]):v.padStart(widths[k])).join('  ')).join('\n')+'\n```';};
+const heroText='**🦸 HERO ASSIGNMENTS**\n'+rows.map((r,k)=>{
+ const name=lineup[k===regular?6:k];
+ return name?'• '+shortName(r,k)+' — '+name.replaceAll('@','@\u200b'):'';
+}).filter(Boolean).join('\n');
+const title='🐻 **BEAR TRAP'+(el('name').value?' | '+el('name').value.replace(/[\r\n`*]/g,' '):'')+'**\n**Total Marches:** '+count;
+const idealText=title+'\n\n**🎯 IDEAL SETUP**\n'+tableText(rows);
+output=idealText+'\n\n'+heroText+'\n\n**📊 SUMMARY**\n• Main rally: '+fmt(cap)+'\n• Joining marches: '+fmt(j)+' each\n• Main marksmen: '+fmt(rows[0][3])+'\n• Marksmen per join: '+fmt(rows[1][3])+'\n• Main lancers: '+fmt(rows[0][2])+'\n• Total required: '+fmt(total[4]);
+const fields=['invI','invL','invM'], raw=fields.map(id=>el(id).value), stock=raw.map(Number);
+if(raw.every(v=>v===''))return;
+if(raw.some(v=>v==='')||stock.some(v=>!Number.isSafeInteger(v)||v<0)){el('comparison').textContent='Enter a valid nonnegative whole number for all three troop types.';return;}
+const types=['Infantry','Lancers','Marksmen'];
+el('comparison').innerHTML='<table><thead><tr><th>Troop</th><th>Available</th><th>Ideal</th><th>Difference</th></tr></thead><tbody>'+types.map((t,k)=>{const d=stock[k]-total[k+1];return '<tr><td>'+t+'</td><td>'+fmt(stock[k])+'</td><td>'+fmt(total[k+1])+'</td><td class="'+(d<0?'bad':'good')+'">'+(d<0?'Short ':'Surplus ')+fmt(Math.abs(d))+'</td></tr>'}).join('')+'</tbody></table>';
+const [inf,lan,marks]=stock, joins=count-1;
+let actual,joinM,joinI,joinL,extraMarks=false;
+if(custom){
+ const left=stock.slice();
+ function allocate(row,mult){
+  const units=row.slice(1,4).map((x,k)=>Math.min(left[k],x*mult));
+  units.forEach((x,k)=>left[k]-=x);
+  let missing=row[4]*mult-units.reduce((a,b)=>a+b);
+  for(const k of [2,1,0]){
+   const add=Math.min(missing,left[k]);
+   units[k]+=add;left[k]-=add;missing-=add;
+  }
+  return units;
+ }
+ const main=allocate(rows[0],1);
+ actual=[[rows[0][0],...main,main.reduce((a,b)=>a+b)]];
+ [joinI,joinL,joinM]=allocate(rows[1],joins);
+}else{
+// Reserve a full personal march, keeping the even marksman share when possible.
+
+const share=Math.ceil(Math.min(marks,count*j)/count);
+const mainM=Math.min(marks,Math.max(share,cap-inf-lan));
+const gap=cap-mainM;
+const mainI=Math.min(inf,gap,Math.max(i,gap-lan));
+const mainL=Math.min(lan,gap-mainI);
+actual=[[rows[0][0],mainI,mainL,mainM,mainI+mainL+mainM]];
+// Only joining marches use the join limit.
+joinM=Math.min(marks-mainM,joins*j);
+const space=joins*j-joinM;
+joinI=Math.min(inf-mainI,space,Math.max(ji*joins,space-(lan-mainL)));
+joinL=Math.min(lan-mainL,space-joinI);
+extraMarks=mainM>share;
+}
+for(const [name] of rows.slice(1))actual.push([name,0,0,0,0]);
+let cursor=0;
+for(const [col,num] of [[3,joinM],[1,joinI],[2,joinL]]){
+ for(let k=0;k<joins;k++){
+  const r=actual[1+(cursor+k)%joins];
+  r[col]=Math.floor(num/joins)+Number(k<num%joins);
+  r[4]+=r[col];
+ }
+ cursor=(cursor+num)%joins;
+}
+const used=['Total used',0,0,0,0];actual.forEach(r=>{for(let k=1;k<5;k++)used[k]+=r[k]});
+const ratio=r=>r[4]?r.slice(1,4).map(v=>(100*v/r[4]).toFixed(2)).join(' / '):'—';
+
+el('rows').innerHTML=rows.map((r,k)=>combined(r,actual[k])).join('');el('totals').innerHTML=combined(total,used);el('adjusted').innerHTML='<p>Your own rally fills first. '+(actual[0][4]<cap?'You need '+fmt(cap-actual[0][4])+' more troops for a full march. ':extraMarks?'Extra marksmen fill your march because lancers and infantry are short. ':'')+(custom?'Shortages are filled with available marksmen, then lancers, then infantry. ':'')+'Remaining troops are shared across joins. Green = matches ideal · Red = below ideal · Amber = above ideal.</p><p>Unused troops: '+types.map((t,k)=>t+' '+fmt(stock[k]-used[k+1])).join(' · ')+'</p>';
+const joinSummary=actual.slice(1).every(r=>r[4]===actual[1][4])?fmt(actual[1][4])+' each':actual.slice(1).map(r=>fmt(r[4])).join(' / ');
+const joinRatios=[...new Set(actual.slice(1).map(r=>ratio(r).replace(/ /g,'')))];
+output=idealText+'\n\n**📋 ACTUAL SETUP**\n'+tableText(actual)+'\n\n'+heroText+'\n\n**📊 SUMMARY**\n• Main rally: '+fmt(actual[0][4])+'\n• Joining marches: '+joinSummary+'\n• Main ratio: '+ratio(actual[0]).replace(/ /g,'')+'\n• Join ratio: '+joinRatios.join('; ')+'\n• Total deployed: '+fmt(used[4])+'\n• Marksmen short of ideal: '+fmt(Math.max(0,total[3]-stock[2]));
+}ids.forEach(id=>el(id).addEventListener('input',update));el('reset').onclick=()=>{for(const [id,v] of Object.entries(defaults))el(id).value=v;el('name').value='';el('cap').value='150000';el('marches').value='6';el('bonus').value='1';el('limited').value='yes';el('limit').value='105000';['invI','invL','invM'].forEach(id=>el(id).value='');update()};el('copy').onclick=async()=>{try{await navigator.clipboard.writeText(output);el('status').textContent='Breakdown copied.'}catch(e){const t=document.createElement('textarea');t.value=output;document.body.append(t);t.select();try{if(!document.execCommand('copy'))throw Error();el('status').textContent='Breakdown copied.'}catch(e){el('status').textContent='Copy unavailable; select the table manually.'}t.remove()}};update();</script></html>
