@@ -1,19 +1,63 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { NavLink } from "react-router-dom";
+import { Link, NavLink, useLocation } from "react-router-dom";
 import { supabase, rpc, errText, FUNCTIONS_URL } from "../../lib/supabase";
 import { Layout, ErrorLine, Stats, useReason, utc, Modal } from "../../components/ui";
 
+// Admin dashboards: landing page cards + per-dashboard navigation (no scrolling tab bar).
+export const DASHBOARDS: { key: string; title: string; desc: string; accent: string; links: [string, string][] }[] = [
+  { key: "state", title: "State Dashboard", desc: "State settings, alliances and member accounts.", accent: "#7c3aed",
+    links: [["/admin/state-settings", "State Settings"], ["/admin/alliances", "State Alliances"], ["/admin/members", "Members"]] },
+  { key: "svs", title: "SVS Dashboard", desc: "Events, bags, battle signups, appointments and scores.", accent: "#ff2e92",
+    links: [["/admin/svs", "Events & Schedule"], ["/admin/svs/bags", "Bag Submissions"], ["/admin/svs/signups", "Battle Signups"],
+      ["/admin/svs/appointments", "Position Appointments"], ["/admin/svs/scores", "Scores"]] },
+  { key: "transfer", title: "Transfer Dashboard", desc: "Applications, groups, capacity, invitations and cycles.", accent: "#22d3ee",
+    links: [["/admin/transfer", "Overview"], ["/admin/roster", "Master Roster"], ["/admin/groups", "Groups"], ["/admin/capacity", "Alliance Capacity"],
+      ["/admin/invitations", "Invitations"], ["/admin/cycles", "Cycles & Settings"]] },
+  { key: "site", title: "Website Management", desc: "Public pages, announcements and the audit history.", accent: "#ffb020",
+    links: [["/admin/content", "Public Content"], ["/admin/audit", "Audit History"]] },
+];
+const COMING_SOON = [{ title: "NAP Dashboard", desc: "NAP rules, NAP alliances, Fortress & Stronghold." }, { title: "Alliance Dashboard", desc: "Members, event times, participation." }];
+
 export function AdminShell({ children, wide }: { children: ReactNode; wide?: boolean }) {
-  const tabs: [string, string][] = [["/admin", "Overview"], ["/admin/roster", "Master Roster"], ["/admin/groups", "Groups"],
-    ["/admin/capacity", "Alliance Capacity"], ["/admin/invitations", "Invitations"], ["/admin/cycles", "Cycles & Settings"],
-    ["/admin/members", "Members"], ["/admin/alliances", "State Alliances"], ["/admin/svs", "SVS"], ["/admin/content", "Public Content"], ["/admin/audit", "Audit History"]];
+  const { pathname } = useLocation();
+  const dash = DASHBOARDS.find((d) => d.links.some(([to]) => to === pathname));
   return (
     <Layout wide={wide}>
-      <div className="eyebrow">// STATE ADMINISTRATION</div>
-      <div className="admin-tabs">
-        {tabs.map(([to, l]) => <NavLink key={to} to={to} end>{l.toUpperCase()}</NavLink>)}
+      <div className="admin-head">
+        <Link to="/admin" className="admin-back">← ADMIN</Link>
+        {dash && <span className="admin-crumb" style={{ ["--accent" as string]: dash.accent }}>{dash.title.toUpperCase()}</span>}
       </div>
+      {dash && <nav className="admin-subnav" style={{ ["--accent" as string]: dash.accent }}>
+        {dash.links.map(([to, l]) => <NavLink key={to} to={to} end>{l}</NavLink>)}
+      </nav>}
       {children}
+    </Layout>
+  );
+}
+
+export function AdminHome() {
+  const [pending, setPending] = useState(0);
+  useEffect(() => { supabase.from("core_profiles").select("user_id", { count: "exact", head: true }).eq("account_status", "pending").then(({ count }) => setPending(count ?? 0)); }, []);
+  return (
+    <Layout>
+      <div className="eyebrow">// STATE ADMINISTRATION</div>
+      <h1 className="page-title">Admin</h1>
+      {pending > 0 && <p><Link to="/admin/members"><b>{pending} website registration(s) waiting for approval →</b></Link></p>}
+      <div className="admin-dash-grid">
+        {DASHBOARDS.map((d) => (
+          <div key={d.key} className="admin-dash" style={{ ["--accent" as string]: d.accent }}>
+            <Link to={d.links[0][0]} className="admin-dash-head"><h3>{d.title}</h3><span className="arrow">›</span></Link>
+            <p className="muted">{d.desc}</p>
+            <div className="admin-dash-links">{d.links.map(([to, l]) => <Link key={to} to={to}>{l}</Link>)}</div>
+          </div>
+        ))}
+        {COMING_SOON.map((d) => (
+          <div key={d.title} className="admin-dash soon">
+            <div className="admin-dash-head"><h3>{d.title}</h3><span className="badge b-pending">COMING SOON</span></div>
+            <p className="muted">{d.desc}</p>
+          </div>
+        ))}
+      </div>
     </Layout>
   );
 }

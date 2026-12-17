@@ -7,7 +7,7 @@ import { Guard } from "./components/ui";
 import { Home, SvsSchedule, Transfer, Login, Register, Account } from "./pages/public/Public";
 import { MemberSvs } from "./pages/member/Svs";
 import { GroupPage } from "./pages/leader/Group";
-import { Overview, Members, StateAlliances, Content, AuditHistory } from "./pages/admin/Admin";
+import { AdminHome, Overview, Members, StateAlliances, Content, AuditHistory } from "./pages/admin/Admin";
 import { Roster, Groups, Capacity, Invitations, Cycles } from "./pages/admin/AdminTransfer";
 import { AdminSvs } from "./pages/admin/AdminSvs";
 import { OwnerPage } from "./pages/owner/Owner";
@@ -27,7 +27,13 @@ createRoot(document.getElementById("root")!).render(
           <Route path="/account" element={<Guard need="signedIn"><Account /></Guard>} />
           <Route path="/svs" element={<Guard need="member"><MemberSvs /></Guard>} />
           <Route path="/group" element={<Guard need="leader"><GroupPage /></Guard>} />
-          <Route path="/admin" element={admin(<Overview />)} />
+          <Route path="/admin" element={admin(<AdminHome />)} />
+          <Route path="/admin/transfer" element={admin(<Overview />)} />
+          <Route path="/admin/state-settings" element={admin(<AdminSvs section="settings" />)} />
+          <Route path="/admin/svs/bags" element={admin(<AdminSvs section="bags" />)} />
+          <Route path="/admin/svs/signups" element={admin(<AdminSvs section="signups" />)} />
+          <Route path="/admin/svs/appointments" element={admin(<AdminSvs section="appointments" />)} />
+          <Route path="/admin/svs/scores" element={admin(<AdminSvs section="scores" />)} />
           <Route path="/admin/roster" element={admin(<Roster />)} />
           <Route path="/admin/groups" element={admin(<Groups />)} />
           <Route path="/admin/capacity" element={admin(<Capacity />)} />
@@ -35,7 +41,7 @@ createRoot(document.getElementById("root")!).render(
           <Route path="/admin/cycles" element={admin(<Cycles />)} />
           <Route path="/admin/members" element={admin(<Members />)} />
           <Route path="/admin/alliances" element={admin(<StateAlliances />)} />
-          <Route path="/admin/svs" element={admin(<AdminSvs />)} />
+          <Route path="/admin/svs" element={admin(<AdminSvs section="events" />)} />
           <Route path="/admin/content" element={admin(<Content />)} />
           <Route path="/admin/audit" element={admin(<AuditHistory />)} />
           <Route path="/owner" element={<Guard need="owner"><OwnerPage /></Guard>} />

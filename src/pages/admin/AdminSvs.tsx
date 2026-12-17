@@ -12,7 +12,9 @@ type Ev = { id: string; title: string; opponent_state: number | null; prep_start
 type SubRow = { user_id: string; submitted: BagDoc | null; draft: BagDoc | null; submitted_at: string | null };
 type SigRow = { user_id: string; alliance_id: string | null; participation: string; furnace_level: string };
 
-export function AdminSvs() {
+const TITLES = { events: "Events & Schedule", bags: "Bag Submissions", signups: "Battle Signups", appointments: "Position Appointments", scores: "Scores", settings: "State Settings" } as const;
+export type SvsSection = "events" | "bags" | "signups" | "appointments" | "scores" | "settings";
+export function AdminSvs({ section }: { section: SvsSection }) {
   const [events, setEvents] = useState<Ev[]>([]); const [ev, setEv] = useState("");
   const [tick, setTick] = useState(0); const settings = useStateSettings(tick);
   const [alliances, setAlliances] = useState<{ id: string; tag: string }[]>([]);
@@ -55,8 +57,10 @@ export function AdminSvs() {
 
   return (
     <AdminShell>
-      <h1>SVS management</h1><ErrorLine e={err} />
-      <div className="card">
+      <h1>{TITLES[section]}</h1><ErrorLine e={err} />
+      {section !== "events" && section !== "settings" && <label style={{ maxWidth: 360, marginBottom: 12 }}>Event<select value={ev} onChange={(e) => setEv(e.target.value)}>
+        {events.length === 0 && <option value="">No events yet — create one in Events & Schedule</option>}{events.map((e) => <option key={e.id} value={e.id}>{e.title}</option>)}</select></label>}
+      {section === "events" && <div className="card">
         <h2>Events and schedule (public)</h2>
         <div className="row"><input placeholder="Title" value={ne.title} onChange={(e) => setNe({ ...ne, title: e.target.value })} />
           <input placeholder="Opponent state" value={ne.opponent} onChange={(e) => setNe({ ...ne, opponent: e.target.value })} />
@@ -78,8 +82,8 @@ export function AdminSvs() {
           <input type="datetime-local" value={day.starts} onChange={(e) => setDay({ ...day, starts: e.target.value })} />
           <input type="datetime-local" value={day.ends} onChange={(e) => setDay({ ...day, ends: e.target.value })} />
           <button onClick={() => go(supabase.from("svs_event_days").insert({ event_id: cur.id, day_number: Number(day.n), title: day.title, starts_at: iso(day.starts), ends_at: iso(day.ends) }))}>Add</button></div>}
-      </div>
-      <div className="card">
+      </div>}
+      {section === "settings" && <div className="card">
         <h2>State settings</h2>
         <div className="row">
           <label>State number<input type="number" value={st.n} onChange={(e) => setSt({ ...st, n: e.target.value })} style={{ width: 110 }} /></label>
@@ -87,32 +91,40 @@ export function AdminSvs() {
           <label>Max troop building level<select value={st.b} onChange={(e) => setSt({ ...st, b: e.target.value })}>{BUILDING_LEVELS.map((l) => <option key={l}>{l}</option>)}</select></label>
           <button style={{ alignSelf: "end" }} disabled={!settings} onClick={() => go(supabase.from("core_state_settings").update({ state_number: Number(st.n), max_furnace_level: st.f, max_troop_building_level: st.b, version: settings!.version }).eq("singleton", true)).then(() => setTick((t) => t + 1))}>Save settings</button>
         </div>
-      </div>
-      {cur && <div className="card">
-        <h2>Submissions — {cur.title}</h2>
-        <label style={{ maxWidth: 320 }}>Designated SVS battle alliance<select value={cur.battle_alliance_id ?? ""} onChange={(e) => go(supabase.from("svs_events").update({ battle_alliance_id: e.target.value || null, version: cur.version }).eq("id", cur.id))}>
-          <option value="">Not designated</option>{alliances.map((a) => <option key={a.id} value={a.id}>{a.tag}</option>)}</select></label>
+      </div>}
+      {cur && section === "bags" && <div className="card">
+        <h2>Bag submissions — {cur.title}</h2>
         <p className="muted">Estimated points are calculated from bags and are separate from actual reported scores.</p>
-        <div style={{ overflowX: "auto" }}><table className="simple"><thead><tr><th>Member</th><th>Bag</th><th>Time slots</th><th>Est. points</th><th>Signup</th><th>Furnace</th><th /></tr></thead><tbody>
-          {members.map((m) => { const b = subs.find((x) => x.user_id === m.user_id); const g = sigs.find((x) => x.user_id === m.user_id); const sub = b?.submitted;
+        <div style={{ overflowX: "auto" }}><table className="simple"><thead><tr><th>Member</th><th>Bag</th><th>Time slots</th><th>Est. points</th><th /></tr></thead><tbody>
+          {members.map((m) => { const b = subs.find((x) => x.user_id === m.user_id); const sub = b?.submitted;
             return <tr key={m.user_id}><td>{m.ingame_name}</td>
               <td>{sub ? <span className="badge b-yes">SUBMITTED</span> : b?.draft ? <span className="badge b-pending">DRAFT</span> : <span className="badge b-no">MISSING</span>}</td>
               <td>{sub ? `${countSelectedSlots(sub).n}${bagSubmissionIsComplete(sub) ? "" : " (incomplete)"}` : "—"}</td>
               <td>{sub ? fmtNum(computeBagPoints(sub.values).total) : "—"}</td>
-              <td>{g ? (g.participation === "TRAVELING" ? "Traveling" : "Staying") : <span className="badge b-no">MISSING</span>}</td>
-              <td>{g?.furnace_level ?? "—"}</td>
               <td><button className="secondary" onClick={() => setEditBag(m.user_id)}>{sub ? "Edit bag" : "Enter bag"}</button></td></tr>; })}
         </tbody></table></div>
       </div>}
-      {cur && <>
-        <h2>Position appointments — {cur.title}</h2>
+      {cur && section === "signups" && <div className="card">
+        <h2>Battle signups — {cur.title}</h2>
+        <label style={{ maxWidth: 320 }}>Designated SVS battle alliance<select value={cur.battle_alliance_id ?? ""} onChange={(e) => go(supabase.from("svs_events").update({ battle_alliance_id: e.target.value || null, version: cur.version }).eq("id", cur.id))}>
+          <option value="">Not designated</option>{alliances.map((a) => <option key={a.id} value={a.id}>{a.tag}</option>)}</select></label>
+        <div style={{ overflowX: "auto" }}><table className="simple"><thead><tr><th>Member</th><th>Alliance</th><th>Signup</th><th>Battle alliance</th><th>Furnace</th></tr></thead><tbody>
+          {members.map((m) => { const g = sigs.find((x) => x.user_id === m.user_id); const tag = (id: string | null) => alliances.find((a) => a.id === id)?.tag ?? "—";
+            return <tr key={m.user_id}><td>{m.ingame_name}</td><td>{tag(g?.alliance_id ?? m.alliance_id)}</td>
+              <td>{g ? (g.participation === "TRAVELING" ? "Traveling" : "Staying") : <span className="badge b-no">MISSING</span>}</td>
+              <td>{g ? (g.participation === "TRAVELING" ? tag(cur.battle_alliance_id) : tag(g.alliance_id)) : "—"}</td>
+              <td>{g?.furnace_level ?? "—"}</td></tr>; })}
+        </tbody></table></div>
+      </div>}
+      {cur && section === "appointments" && <>
+        <h2>{cur.title}</h2>
         <AdminSchedule eventId={cur.id} open={cur.status === "scheduled" || cur.status === "active"}
           members={schedMembers} subs={schedSubs} allianceOf={allianceOf} stateNumber={settings?.state_number ?? 3915} />
       </>}
       {editBag && cur && <Modal title={`Bag — ${members.find((m) => m.user_id === editBag)?.ingame_name ?? ""}`} onClose={() => setEditBag("")}>
         <BagWizard eventId={cur.id} userId={editBag} open={false} adminEdit onDone={() => { setEditBag(""); loadPlayer(); }} />
       </Modal>}
-      <div className="card">
+      {section === "scores" && <div className="card">
         <h2>Player data (every change to another player needs a reason)</h2>
         <select value={player} onChange={(e) => setPlayer(e.target.value)}><option value="">Choose a member…</option>{members.map((m) => <option key={m.user_id} value={m.user_id}>{m.ingame_name} ({m.gamer_id})</option>)}</select>
         {player && <>
@@ -127,7 +139,7 @@ export function AdminSvs() {
         <table className="simple"><thead><tr><th>Player</th><th>Alliance</th><th>Day</th><th>Points</th></tr></thead><tbody>
           {board.map((s) => <tr key={s.score_id}><td>{s.ingame_name}</td><td>{s.alliance_tag}</td><td>{s.day_number}</td><td>{Number(s.points).toLocaleString("en-US")}</td></tr>)}
         </tbody></table>
-      </div>
+      </div>}
       {reason.node}
     </AdminShell>
   );
