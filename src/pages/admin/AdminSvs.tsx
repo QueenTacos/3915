@@ -12,10 +12,12 @@ type Ev = { id: string; title: string; opponent_state: number | null; prep_start
 type SubRow = { user_id: string; submitted: BagDoc | null; draft: BagDoc | null; submitted_at: string | null };
 type SigRow = { user_id: string; alliance_id: string | null; participation: string; furnace_level: string };
 
+const EV_KEY = "s3915.admin.svsEvent"; // selected event is kept while moving between SVS pages
 const TITLES = { events: "Events & Schedule", bags: "Bag Submissions", signups: "Battle Signups", appointments: "Position Appointments", scores: "Scores", settings: "State Settings" } as const;
 export type SvsSection = "events" | "bags" | "signups" | "appointments" | "scores" | "settings";
 export function AdminSvs({ section }: { section: SvsSection }) {
-  const [events, setEvents] = useState<Ev[]>([]); const [ev, setEv] = useState("");
+  const [events, setEvents] = useState<Ev[]>([]); const [ev, setEvState] = useState(() => { try { return sessionStorage.getItem(EV_KEY) ?? ""; } catch { return ""; } });
+  const setEv = (id: string) => { setEvState(id); try { sessionStorage.setItem(EV_KEY, id); } catch { /* storage unavailable */ } };
   const [tick, setTick] = useState(0); const settings = useStateSettings(tick);
   const [alliances, setAlliances] = useState<{ id: string; tag: string }[]>([]);
   const [subs, setSubs] = useState<SubRow[]>([]); const [sigs, setSigs] = useState<SigRow[]>([]); const [editBag, setEditBag] = useState("");
@@ -29,7 +31,7 @@ export function AdminSvs({ section }: { section: SvsSection }) {
 
   const load = useCallback(async () => {
     const e = ((await supabase.from("svs_events").select("*").order("prep_starts_at", { ascending: false })).data as Ev[]) ?? [];
-    setEvents(e); if (!ev && e[0]) setEv(e[0].id);
+    setEvents(e); if ((!ev || !e.some((x) => x.id === ev)) && e[0]) setEv(e[0].id);
     setAlliances((await supabase.from("core_alliances").select("id,tag").order("tag")).data ?? []);
     setMembers((await supabase.from("core_profiles").select("user_id,ingame_name,gamer_id,alliance_id").eq("account_class", "state_member").eq("account_status", "active").order("ingame_name")).data ?? []);
   }, [ev]);

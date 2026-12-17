@@ -45,6 +45,7 @@ createRoot(document.getElementById("root")!).render(
           <Route path="/admin/content" element={admin(<Content />)} />
           <Route path="/admin/audit" element={admin(<AuditHistory />)} />
           <Route path="/owner" element={<Guard need="owner"><OwnerPage /></Guard>} />
+          <Route path="/admin/*" element={<Navigate to="/admin" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>

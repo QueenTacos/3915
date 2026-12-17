@@ -154,3 +154,7 @@ fieldset:disabled{ opacity:.75; }
 .admin-dash-links a:hover{ border-color:var(--accent); color:#fff; }
 .admin-dash.soon{ --accent: var(--text-faint); opacity:.6; border-style:dashed; border-left-style:solid; box-shadow:none; }
 @media (max-width:600px){ .admin-dash-grid{ grid-template-columns:1fr; } .admin-subnav a{ flex:1 1 calc(50% - 6px); text-align:center; } }
+/* Schedule grid: keep slot rows inside the screen on phones */
+.slot-grid > *{ min-width:0; }
+.slot{ flex-wrap:wrap; gap:4px 6px; min-width:0; }
+.slot select{ min-width:0; }
