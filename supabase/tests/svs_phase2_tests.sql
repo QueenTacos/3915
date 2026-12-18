@@ -10,14 +10,17 @@ create function test.slots(variadic p text[]) returns jsonb language sql as $$
     from unnest(p) x $$;
 grant execute on all functions in schema test to anon, authenticated, service_role;
 
-set role authenticated; select test.login('2001');
-select test.runs($$select public.svs_save_schedule_day(test.id('svs'), 'Day 1 — Construction', test.slots('40:5001:', '41:5002:m'), null)$$, 'P2-1 Admin saves a draft day (optimizer result + manual pin)');
+set role authenticated; select test.login('1000');
+select test.runs($$select public.svs_save_schedule_day(test.id('svs'), 'Day 1 — Construction', test.slots('40:5001:', '41:5002:m'), null)$$, 'P2-1 Owner saves a draft day (optimizer result + manual pin)');
+select test.login('2001');
 select test.ok((select count(*) from public.svs_appointments where day = 'Day 1 — Construction') = 2, 'P2-2 Two appointments stored');
 select test.ok((select manual from public.svs_appointments where slot_idx = 41), 'P2-3 Manual pin stored');
 select test.ok(not (select published from public.svs_schedule_days where day = 'Day 1 — Construction'), 'P2-4 New day starts as draft');
 select test.throws($$select public.svs_save_schedule_day(test.id('svs'), 'Day 1 — Construction', test.slots('1:5001:', '1:5002:'), test.dayver('Day 1 — Construction'))$$, '%share one time slot%', 'P2-5 Two members in one slot rejected');
 select test.throws($$select public.svs_save_schedule_day(test.id('svs'), 'Day 1 — Construction', test.slots('1:5001:', '2:5001:'), test.dayver('Day 1 — Construction'))$$, '%one time slot per day%', 'P2-6 One member in two slots on the same day rejected');
+select test.login('1000');
 select test.runs($$select public.svs_save_schedule_day(test.id('svs'), 'Day 2 — Research', test.slots('1:5001:'), null)$$, 'P2-7 Same member may hold a slot on a different day');
+select test.login('2001');
 select test.throws($$select public.svs_save_schedule_day(test.id('svs'), 'Day 1 — Construction', test.slots('3:3001:'), test.dayver('Day 1 — Construction'))$$, '%approved State 3915 members%', 'P2-8 Non-members (transfer leaders) cannot be appointed');
 select test.throws($$select public.svs_save_schedule_day(test.id('svs'), 'Day 1 — Construction', '[{"slot":48,"user_id":"00000000-0000-0000-0000-000000000000"}]', test.dayver('Day 1 — Construction'))$$, '%Invalid schedule entry%', 'P2-9 Slot outside 00:00–23:30 rejected');
 select test.throws($$select public.svs_save_schedule_day(test.id('svs'), 'Day 3 — Beast', '[]', null)$$, '%Unknown schedule day%', 'P2-10 Unknown day rejected');

@@ -2,16 +2,20 @@
 // The service-role key exists only as a Supabase Edge Function secret
 // (SUPABASE_SERVICE_ROLE_KEY, provided by the platform). Never in GitHub or the browser.
 //
-// 1. Verify the caller's session; read the target's Gamer ID and login.
-// 2. Refuse if the login and Gamer ID are already out of step.
-// 3. core_svc_correct_gamer_id (compare-and-swap on the old Gamer ID; checks
-//    permission, reason, uniqueness, and that the login still matches) updates
-//    the profile and records the audit entry.
-// 4. Change the login. If that fails, roll the profile back with the same
-//    compare-and-swap call and CONFIRM the rollback by re-reading both sides.
-// 5. Confirm the final state (profile Gamer ID and login agree).
-// Concurrent corrections of the same account: only one compare-and-swap can
-// succeed; any other attempt gets a conflict and changes nothing.
+// Every read and write of the target goes through database functions that
+// check the caller's authorization FIRST (core_svc_gamer_id_state,
+// core_svc_correct_gamer_id). Any refusal returns the same "Not allowed"
+// answer, so the endpoint reveals nothing about accounts to unauthorized callers.
+//
+// Failure handling:
+//  * Concurrent corrections: the profile change is a compare-and-swap on the
+//    old Gamer ID and requires the login to match; only one can succeed.
+//  * Auth API error or timeout: the outcome is ambiguous, so the login is
+//    re-read. Changed -> success. Unchanged -> the profile is rolled back and
+//    the rollback is confirmed. Unknown -> nothing more is changed.
+//  * Interrupted function (profile changed, login not): the account shows as a
+//    mismatch, every further correction is refused, and the Owner resolves it
+//    (supabase/recovery/GAMER_ID_LOGIN_RECOVERY.md).
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
 const cors = {
@@ -21,6 +25,8 @@ const cors = {
 };
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
+const NOT_ALLOWED = () => json(403, { error: "Not allowed." });
+const OWNER_REVIEW = "ATTENTION: this account's login and Gamer ID may not match. Do not retry; the Owner must review this account.";
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
@@ -32,60 +38,67 @@ Deno.serve(async (req) => {
   const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
   const { data: caller, error: authError } = await admin.auth.getUser(token);
   if (authError || !caller?.user) return json(401, { error: "Not signed in" });
+  const actor = caller.user.id;
 
-  let targetUserId: string, newGamerId: string, reason: string;
+  let targetUserId: unknown, newGamerId: unknown, reason: unknown;
   try {
     ({ targetUserId, newGamerId, reason } = await req.json());
   } catch {
     return json(400, { error: "Invalid request" });
   }
-  if (!/^[0-9a-f-]{36}$/i.test(targetUserId ?? "")) return json(400, { error: "Invalid account" });
-  if (!/^[0-9]{1,20}$/.test(newGamerId ?? "")) return json(400, { error: "Gamer ID must be digits only." });
+  if (typeof targetUserId !== "string" || !/^[0-9a-f-]{36}$/i.test(targetUserId)) return json(400, { error: "Invalid request" });
+  if (typeof newGamerId !== "string" || !/^[0-9]{1,20}$/.test(newGamerId)) return json(400, { error: "Gamer ID must be digits only." });
+  if (typeof reason !== "string") return json(400, { error: "A reason is required." });
 
-  // Current state of both sides.
-  const snapshot = async () => {
-    const [{ data: p }, { data: u }, { data: s }] = await Promise.all([
-      admin.from("core_profiles").select("gamer_id").eq("user_id", targetUserId).maybeSingle(),
-      admin.auth.admin.getUserById(targetUserId),
-      admin.from("core_site_settings").select("login_domain").maybeSingle(),
-    ]);
-    const gamerId = p?.gamer_id as string | undefined;
-    const login = u?.user?.email?.toLowerCase();
-    const domain = s?.login_domain as string | undefined;
-    return { gamerId, login, domain, consistent: !!gamerId && !!domain && login === `${gamerId}@${domain}` };
+  // Authorized read of the target's current state (refuses before reading).
+  type State = { gamer_id: string; login: string | null; consistent: boolean };
+  const state = async (): Promise<State | "denied" | "unknown"> => {
+    const { data, error } = await admin.rpc("core_svc_gamer_id_state", { p_actor: actor, p_target: targetUserId });
+    if (error) return error.code === "42501" ? "denied" : "unknown";
+    return (data as State[])[0] ?? "unknown";
   };
 
-  const before = await snapshot();
-  if (!before.gamerId || !before.login) return json(404, { error: "Account not found" });
-  if (!before.consistent) {
-    return json(409, { error: "This account's login and Gamer ID do not match. The Owner must review it before any correction." });
-  }
+  const before = await state();
+  if (before === "denied") return NOT_ALLOWED();
+  if (before === "unknown") return json(503, { error: "Please try again." });
+  if (!before.consistent) return json(409, { error: "This account's login and Gamer ID do not match. The Owner must review it first." });
 
   const { data: newEmail, error: casError } = await admin.rpc("core_svc_correct_gamer_id", {
-    p_actor: caller.user.id, p_target: targetUserId, p_expected_gamer_id: before.gamerId,
-    p_new_gamer_id: newGamerId, p_reason: reason ?? "",
+    p_actor: actor, p_target: targetUserId, p_expected_gamer_id: before.gamer_id, p_new_gamer_id: newGamerId, p_reason: reason,
   });
-  if (casError) return json(casError.code === "PT409" ? 409 : 403, { error: casError.message });
+  if (casError) {
+    if (casError.code === "42501") return NOT_ALLOWED();
+    return json(casError.code === "PT409" ? 409 : 400, { error: casError.message });
+  }
 
-  const { error: updateError } = await admin.auth.admin.updateUserById(targetUserId, { email: newEmail as string, email_confirm: true });
-  if (updateError) {
+  // Change the login. A thrown error or timeout is treated like an API error: ambiguous.
+  let authFailed = false;
+  try {
+    const { error } = await admin.auth.admin.updateUserById(targetUserId, { email: newEmail as string, email_confirm: true });
+    authFailed = !!error;
+  } catch {
+    authFailed = true;
+  }
+
+  const after = await state();
+  if (after !== "denied" && after !== "unknown" && after.consistent && after.gamer_id === newGamerId) {
+    return json(200, { gamerId: newGamerId });   // includes an "error" whose change actually went through
+  }
+  if (!authFailed) {
+    console.error("gamer-id-correction: final state not confirmed", { targetUserId });
+    return json(500, { error: OWNER_REVIEW });
+  }
+  // The login change failed. Roll back only if the login is confirmed unchanged.
+  if (after !== "denied" && after !== "unknown" && after.login === before.login) {
     const { error: rbError } = await admin.rpc("core_svc_correct_gamer_id", {
-      p_actor: caller.user.id, p_target: targetUserId, p_expected_gamer_id: newGamerId,
-      p_new_gamer_id: before.gamerId, p_reason: "Automatic rollback: the login could not be updated",
+      p_actor: actor, p_target: targetUserId, p_expected_gamer_id: newGamerId,
+      p_new_gamer_id: before.gamer_id, p_reason: "Automatic rollback: the login could not be updated",
     });
-    const after = await snapshot();
-    if (!rbError && after.consistent && after.gamerId === before.gamerId) {
+    const check = await state();
+    if (!rbError && check !== "denied" && check !== "unknown" && check.consistent && check.gamer_id === before.gamer_id) {
       return json(500, { error: "The login could not be updated. The Gamer ID was restored and nothing changed." });
     }
-    console.error("gamer-id-correction: rollback not confirmed", { targetUserId, rbError: rbError?.message, after });
-    return json(500, { error: "ATTENTION: the login could not be updated and the automatic rollback could not be confirmed. "
-      + "The Gamer ID and login of this account may not match. Do not retry; the Owner must review this account." });
   }
-
-  const after = await snapshot();
-  if (!after.consistent || after.gamerId !== newGamerId) {
-    console.error("gamer-id-correction: final state inconsistent", { targetUserId, after });
-    return json(500, { error: "ATTENTION: the correction finished but the login and Gamer ID do not match. The Owner must review this account." });
-  }
-  return json(200, { gamerId: newGamerId });
+  console.error("gamer-id-correction: rollback not confirmed", { targetUserId });
+  return json(500, { error: OWNER_REVIEW });
 });

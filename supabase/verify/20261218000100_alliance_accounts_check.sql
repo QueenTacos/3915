@@ -1,9 +1,16 @@
 -- State 3915: post-install check for 20261218000100_alliance_accounts.sql (read-only).
--- Every row must show OK.
+-- Run immediately after the migration. Every row must show OK.
 select check_name, case when ok then 'OK' else 'FAIL' end as result, detail from (
-  select 1 n, 'Owner unchanged' check_name,
-    exists(select 1 from public.core_profiles where gamer_id = '672856265' and account_status = 'active' and account_class = 'state_member') ok,
-    (select count(*)::text from public.core_profiles) || ' profile(s), ' || (select count(*)::text from auth.users) || ' login(s)' detail
+  select 1 n, 'Owner unchanged, with full ownership privileges' check_name,
+    coalesce((select o.user_id::text = (select value from private.install_baseline_20261218 where item = 'owner')
+                 and private.is_owner_uid(o.user_id) and private.is_admin_uid(o.user_id)
+                 and p.gamer_id = '672856265' and p.account_status = 'active' and p.account_class = 'state_member'
+                 and lower(u.email) = p.gamer_id || '@' || s.login_domain
+                 and not exists (select 1 from public.core_profiles x where x.user_id <> o.user_id
+                                  and not private.can_act_on_account(o.user_id, x.user_id))
+                from public.core_owner o join public.core_profiles p on p.user_id = o.user_id
+                join auth.users u on u.id = o.user_id cross join public.core_site_settings s), false) ok,
+    'Owner can act on every other account' detail
   union all select 2, 'New profile columns',
     (select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'core_profiles' and column_name in ('game_rank', 'farm_account')) = 2, ''
   union all select 3, 'Alliance privileges table with RLS, no direct writes',
@@ -44,6 +51,22 @@ select check_name, case when ok then 'OK' else 'FAIL' end as result, detail from
     and pg_get_functiondef('public.core_decide_member(uuid,boolean,integer,uuid,text)'::regprocedure) not like '%core_alliance_roles%', ''
   union all select 19, 'R4 officers cannot remove members',
     pg_get_functiondef('public.core_manage_member(uuid,integer,jsonb)'::regprocedure) like '%verified R5 can remove members%', ''
+  union all select 20, 'Inactive alliances: privileges inert and revoked on deactivation',
+    pg_get_functiondef('private.my_alliance_role()'::regprocedure) like '%a.active%'
+    and exists(select 1 from pg_trigger where tgname = 'core_alliances_role_revoke' and not tgisinternal and tgenabled = 'O'), ''
+  union all select 21, 'Optimizer results Owner-only; administrators keep manual assignments',
+    pg_get_functiondef('public.svs_save_schedule_day(uuid,text,jsonb,integer)'::regprocedure) like '%Only the Owner can save optimizer results%'
+    and has_function_privilege('authenticated', 'public.svs_save_schedule_day(uuid,text,jsonb,integer)', 'execute'), ''
+  union all select 22, 'Gamer ID endpoint functions: service role only; recovery: SQL Editor only',
+    has_function_privilege('service_role', 'public.core_svc_gamer_id_state(uuid,uuid)', 'execute')
+    and not has_function_privilege('authenticated', 'public.core_svc_gamer_id_state(uuid,uuid)', 'execute')
+    and not has_function_privilege('anon', 'public.core_svc_gamer_id_state(uuid,uuid)', 'execute')
+    and not has_function_privilege('authenticated', 'private.owner_resolve_login_mismatch(uuid,text)', 'execute')
+    and not has_function_privilege('service_role', 'private.owner_resolve_login_mismatch(uuid,text)', 'execute'), ''
+  union all select 23, 'Authorization re-checked after locks',
+    pg_get_functiondef('public.core_manage_member(uuid,integer,jsonb)'::regprocedure) like '%lock_authority%'
+    and pg_get_functiondef('public.core_set_alliance_role(uuid,text)'::regprocedure) like '%lock_authority%'
+    and pg_get_functiondef('public.core_decide_member(uuid,boolean,integer,uuid,text)'::regprocedure) like '%lock_authority%', ''
   union all select 12, 'Registration requires an alliance',
     pg_get_functiondef('private.handle_new_auth_user()'::regprocedure) like '%Choose your alliance%', ''
   union all select 13, 'Bag points formula (Mithril + 2 Charm Guides = 144,140)',
@@ -51,9 +74,16 @@ select check_name, case when ok then 'OK' else 'FAIL' end as result, detail from
   union all select 14, 'Every login matches its Gamer ID',
     not exists (select 1 from public.core_profiles p join auth.users u on u.id = p.user_id cross join public.core_site_settings s
                  where lower(u.email) is distinct from p.gamer_id || '@' || s.login_domain), ''
-  union all select 15, 'Registration still closed',
-    not (select registration_open from public.core_site_settings), ''
-  union all select 16, 'Transfer and SVS data intact',
-    true, (select count(*)::text from public.transfer_applications) || ' transfer application(s), '
-          || (select count(*)::text from public.svs_bags) || ' bag(s), ' || (select count(*)::text from public.core_alliances) || ' alliance(s)'
+  union all select 15, 'Registration AND Transfer submissions still closed',
+    not (select registration_open from public.core_site_settings)
+    and not exists (select 1 from public.transfer_settings where accepting_applications), ''
+  union all select 16, 'All data identical to the pre-install baseline (Transfer, SVS, accounts, logins)',
+    not exists (select 1 from private.install_baseline_20261218 b
+                 full join private.install_fingerprint_20261218() f using (item)
+                 where b.item <> 'audit entries (at least)' and b.value is distinct from f.value)
+    and (select count(*) from public.core_audit_log) >= (select value::bigint from private.install_baseline_20261218 where item = 'audit entries (at least)'),
+    coalesce((select string_agg(coalesce(b.item, f.item), ', ') from private.install_baseline_20261218 b
+               full join private.install_fingerprint_20261218() f using (item)
+              where coalesce(b.item, f.item) <> 'audit entries (at least)' and b.value is distinct from f.value), 'no differences')
+      || ' · ' || (select count(*)::text from private.install_baseline_20261218) || ' items compared'
 ) t order by n;

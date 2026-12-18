@@ -1,13 +1,20 @@
 -- State 3915: ROLLBACK for 20261218000100_alliance_accounts.sql.
 -- Run only if the post-install check fails or the release must be undone.
 -- Removes alliance roles, game rank and farm status (that data is lost) and the
--- new functions; restores the previous registration and approval functions,
+-- new functions; restores the previous registration, approval and schedule-save functions,
 -- SVS bag read and audit read policies, administrator bag edit and bag audit
 -- exactly as before.
 -- Keeps core_edit_member_details (it existed before this migration).
 begin;
 set local lock_timeout = '10s';
 drop trigger if exists core_profiles_role_autorevoke on public.core_profiles;
+drop trigger if exists core_alliances_role_revoke on public.core_alliances;
+drop function if exists private.alliance_deactivation_revoke();
+drop function if exists public.core_svc_gamer_id_state(uuid, uuid);
+drop function if exists private.login_mismatch_report();
+drop function if exists private.owner_resolve_login_mismatch(uuid, text);
+drop table if exists private.install_baseline_20261218;
+drop function if exists private.install_fingerprint_20261218();
 drop function if exists public.alliance_overview(uuid, uuid);
 drop function if exists public.alliance_stats(uuid, uuid);
 drop function if exists public.svs_bag_status(uuid);
@@ -31,6 +38,69 @@ drop function if exists private.can_view_member_bag(uuid);
 drop function if exists private.manages_alliance(uuid);
 drop function if exists private.my_alliance_role();
 drop table if exists public.core_alliance_roles;
+drop function if exists private.lock_authority();
+
+create or replace function public.svs_save_schedule_day(p_event_id uuid, p_day text, p_slots jsonb, p_expected_version int)
+returns int language plpgsql security definer set search_path = '' as $$
+declare
+  v_row public.svs_schedule_days; v_old jsonb; v_new jsonb; v_bad int; v_version int;
+begin
+  if not private.is_admin() then perform private.fail('Only administrators can manage the SVS schedule.', '42501'); end if;
+  if p_day is null or p_day <> all (private.svs_schedule_days()) then perform private.fail('Unknown schedule day.'); end if;
+  if not private.svs_event_open(p_event_id) then perform private.fail('This SVS event is closed.'); end if;
+  if jsonb_typeof(p_slots) <> 'array' then perform private.fail('Invalid schedule.'); end if;
+
+  select * into v_row from public.svs_schedule_days where event_id = p_event_id and day = p_day for update;
+  if not found then
+    if p_expected_version is not null then perform private.fail('conflict: this schedule was changed by someone else; reload and try again', 'PT409'); end if;
+    insert into public.svs_schedule_days (event_id, day, updated_by) values (p_event_id, p_day, auth.uid())
+      on conflict do nothing;
+    if not found then perform private.fail('conflict: this schedule was changed by someone else; reload and try again', 'PT409'); end if;
+    select * into v_row from public.svs_schedule_days where event_id = p_event_id and day = p_day for update;
+  elsif p_expected_version is distinct from v_row.version then
+    perform private.fail('conflict: this schedule was changed by someone else; reload and try again', 'PT409');
+  end if;
+
+  -- Validate: shape, slot range, no duplicate slot, no duplicate member, members only.
+  select count(*) into v_bad from jsonb_array_elements(p_slots) e
+   where jsonb_typeof(e) <> 'object' or (e ->> 'slot') !~ '^[0-9]{1,2}$' or (e ->> 'slot')::int > 47
+      or (e ->> 'user_id') !~ '^[0-9a-f-]{36}$' or jsonb_typeof(coalesce(e -> 'manual', 'false')) <> 'boolean';
+  if v_bad > 0 then perform private.fail('Invalid schedule entry.'); end if;
+  if (select count(*) from jsonb_array_elements(p_slots)) <> (select count(distinct e ->> 'slot') from jsonb_array_elements(p_slots) e) then
+    perform private.fail('Two members cannot share one time slot.');
+  end if;
+  if (select count(*) from jsonb_array_elements(p_slots)) <> (select count(distinct e ->> 'user_id') from jsonb_array_elements(p_slots) e) then
+    perform private.fail('A member can only hold one time slot per day.');
+  end if;
+  if exists (select 1 from jsonb_array_elements(p_slots) e
+              where not exists (select 1 from public.core_profiles p where p.user_id = (e ->> 'user_id')::uuid
+                                   and p.account_status = 'active' and p.account_class = 'state_member')) then
+    perform private.fail('Only approved State 3915 members can be appointed.');
+  end if;
+
+  select coalesce(jsonb_agg(jsonb_build_object('slot', slot_idx, 'user_id', user_id, 'manual', manual) order by slot_idx), '[]')
+    into v_old from public.svs_appointments where event_id = p_event_id and day = p_day;
+  select coalesce(jsonb_agg(jsonb_build_object('slot', (e ->> 'slot')::int, 'user_id', e ->> 'user_id', 'manual', coalesce((e ->> 'manual')::boolean, false)) order by (e ->> 'slot')::int), '[]')
+    into v_new from jsonb_array_elements(p_slots) e;
+
+  delete from public.svs_appointments where event_id = p_event_id and day = p_day;
+  insert into public.svs_appointments (event_id, day, slot_idx, user_id, manual, assigned_by)
+  select p_event_id, p_day, (e ->> 'slot')::int, (e ->> 'user_id')::uuid, coalesce((e ->> 'manual')::boolean, false), auth.uid()
+    from jsonb_array_elements(p_slots) e;
+
+  update public.svs_schedule_days
+     set published = false, version = version + 1, updated_at = now(), updated_by = auth.uid()
+   where event_id = p_event_id and day = p_day returning version into v_version;
+
+  if v_old is distinct from v_new then
+    perform private.audit('svs', 'schedule_day', p_event_id || ':' || p_day, 'save', 'appointments', v_old, v_new, null, 'admin');
+  end if;
+  if v_row.published then
+    perform private.audit('svs', 'schedule_day', p_event_id || ':' || p_day, 'unpublish', 'published', 'true', 'false', 'Edited after publishing', 'admin');
+  end if;
+  return v_version;
+end $$;
+
 
 create or replace function public.svs_admin_save_bag(p_event_id uuid, p_user_id uuid, p_submitted jsonb,
   p_expected_version int, p_reason text)

@@ -51,6 +51,35 @@ begin
   end if;
 end $prereq$;
 
+-- Pre-install data baseline (compared by the post-install check). Fingerprints
+-- every existing table's data (profiles: their existing columns), the logins
+-- and the Owner, taken inside this transaction before anything changes.
+create or replace function private.install_fingerprint_20261218()
+returns table (item text, value text) language plpgsql security definer set search_path = '' as $$
+declare t text; v text; cols text;
+begin
+  for t in select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'public' and c.relkind = 'r'
+              and c.relname not in ('core_audit_log', 'core_alliance_roles', 'core_profiles')
+            order by 1 loop
+    execute format('select count(*) || '':'' || md5(coalesce(string_agg(x::text, E''\n'' order by x::text), '''')) from public.%I x', t) into v;
+    item := 'table ' || t; value := v; return next;
+  end loop;
+  select string_agg(quote_ident(column_name), ', ' order by ordinal_position) into cols
+    from information_schema.columns where table_schema = 'public' and table_name = 'core_profiles'
+     and column_name not in ('game_rank', 'farm_account');
+  execute format('select count(*) || '':'' || md5(coalesce(string_agg(r::text, E''\n'' order by r::text), '''')) from (select %s from public.core_profiles) r', cols) into v;
+  item := 'table core_profiles (existing columns)'; value := v; return next;
+  item := 'logins'; value := (select count(*) || ':' || md5(coalesce(string_agg(id::text || lower(email) || coalesce(encrypted_password, ''), ',' order by id), '')) from auth.users); return next;
+  item := 'identities'; value := (select count(*)::text from auth.identities); return next;
+  item := 'owner'; value := (select user_id::text from public.core_owner); return next;
+  item := 'audit entries (at least)'; value := (select count(*)::text from public.core_audit_log); return next;
+end $$;
+revoke execute on function private.install_fingerprint_20261218() from public, anon, authenticated, service_role;
+create table private.install_baseline_20261218 (item text primary key, value text, taken_at timestamptz not null default now());
+revoke all on private.install_baseline_20261218 from public, anon, authenticated, service_role;
+insert into private.install_baseline_20261218 (item, value) select item, value from private.install_fingerprint_20261218();
+
 -- -----------------------------------------------------------------------------
 -- 0. Record the production function core_edit_member_details (unchanged).
 -- -----------------------------------------------------------------------------
@@ -197,9 +226,27 @@ language sql stable security definer set search_path = '' as $$
   select r.alliance_id, r.role
     from public.core_alliance_roles r
     join public.core_profiles p on p.user_id = r.user_id
+    join public.core_alliances a on a.id = r.alliance_id and a.active
    where r.user_id = auth.uid() and p.alliance_id = r.alliance_id
      and p.account_status = 'active' and p.account_class = 'state_member'
 $$;
+
+-- Serialize authorization with concurrent authority changes. Locks (FOR SHARE)
+-- the caller's profile, administrator row, alliance privilege and that
+-- alliance, so a concurrent revocation, demotion, suspension or alliance
+-- deactivation either commits first (and the permission checks that follow,
+-- which always run AFTER this call, see it) or waits until this action ends.
+-- Never authorizes anything by itself.
+create or replace function private.lock_authority()
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  perform 1 from public.core_profiles where user_id = auth.uid() for share;
+  perform 1 from public.core_admins where user_id = auth.uid() for share;
+  perform 1 from public.core_alliances a
+    where a.id = (select r.alliance_id from public.core_alliance_roles r where r.user_id = auth.uid())
+    for share;
+  perform 1 from public.core_alliance_roles where user_id = auth.uid() for share;
+end $$;
 
 -- Leader/officer of this alliance (the Owner counts for every alliance).
 create or replace function private.manages_alliance(p_alliance uuid)
@@ -243,12 +290,13 @@ end $$;
 create or replace function public.core_manage_member(p_user_id uuid, p_expected_version int, p_changes jsonb)
 returns int language plpgsql security definer set search_path = '' as $$
 declare
-  v_level text := private.member_manage_level(p_user_id);
-  t public.core_profiles; k text; v_rank text; v_all uuid; v_version int;
+  v_level text; t public.core_profiles; k text; v_rank text; v_all uuid; v_version int;
 begin
+  perform private.lock_authority();
+  select * into t from public.core_profiles where user_id = p_user_id for update;
+  v_level := private.member_manage_level(p_user_id);   -- checked after the locks
   if v_level is null then perform private.fail('You do not have permission to manage this account.', '42501'); end if;
   if p_changes is null or jsonb_typeof(p_changes) <> 'object' then perform private.fail('Nothing to change.'); end if;
-  select * into t from public.core_profiles where user_id = p_user_id for update;
   if p_expected_version is distinct from t.version then
     perform private.fail('conflict: this account was changed by someone else; reload and try again', 'PT409');
   end if;
@@ -325,6 +373,7 @@ returns void language plpgsql security definer set search_path = '' as $$
 declare t public.core_profiles; v_old public.core_alliance_roles; v_owner boolean := private.is_owner();
   v_my_role text; v_my_alliance uuid;
 begin
+  perform private.lock_authority();
   select * into t from public.core_profiles where user_id = p_user_id for update;
   if not found then perform private.fail('Account not found.'); end if;
   select * into v_old from public.core_alliance_roles where user_id = p_user_id;
@@ -345,6 +394,8 @@ begin
   if t.account_status <> 'active' or t.account_class <> 'state_member' or t.alliance_id is null then
     perform private.fail('Only active State members with a verified alliance can receive alliance privileges.');
   end if;
+  perform 1 from public.core_alliances where id = t.alliance_id and active for share;
+  if not found then perform private.fail('This alliance is inactive. Reactivate it before granting privileges.'); end if;
   if p_role = 'leader' then
     if not v_owner then perform private.fail('Only the Owner can verify an R5 alliance leader.', '42501'); end if;
     if t.game_rank is distinct from 'R5' then perform private.fail('Set the player''s rank to R5 first.'); end if;
@@ -386,6 +437,110 @@ begin
 end $$;
 create trigger core_profiles_role_autorevoke after update on public.core_profiles
   for each row execute function private.alliance_role_autorevoke();
+
+-- Deactivating an alliance revokes all of its privileges (audited). Reactivation
+-- restores nothing: the Owner must verify the R5 again, who re-authorizes R4s.
+-- my_alliance_role() also ignores inactive alliances, so nothing functions in between.
+create or replace function private.alliance_deactivation_revoke()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare r public.core_alliance_roles;
+begin
+  if old.active and not new.active then
+    for r in delete from public.core_alliance_roles where alliance_id = new.id returning * loop
+      perform private.audit('core', 'alliance_role', r.user_id::text, 'auto_revoke', 'role', to_jsonb(r.role), null,
+        'Alliance deactivated', 'admin', null, null, null, r.user_id);
+    end loop;
+  end if;
+  return null;
+end $$;
+create trigger core_alliances_role_revoke after update of active on public.core_alliances
+  for each row execute function private.alliance_deactivation_revoke();
+
+-- -----------------------------------------------------------------------------
+-- 5b. State-wide optimizer: Owner only, submitted bags only (see function).
+-- -----------------------------------------------------------------------------
+create or replace function public.svs_save_schedule_day(p_event_id uuid, p_day text, p_slots jsonb, p_expected_version int)
+returns int language plpgsql security definer set search_path = '' as $$
+declare
+  v_row public.svs_schedule_days; v_old jsonb; v_new jsonb; v_bad int; v_version int;
+begin
+  if not private.is_admin() then perform private.fail('Only administrators can manage the SVS schedule.', '42501'); end if;
+  if p_day is null or p_day <> all (private.svs_schedule_days()) then perform private.fail('Unknown schedule day.'); end if;
+  if not private.svs_event_open(p_event_id) then perform private.fail('This SVS event is closed.'); end if;
+  if jsonb_typeof(p_slots) <> 'array' then perform private.fail('Invalid schedule.'); end if;
+
+  select * into v_row from public.svs_schedule_days where event_id = p_event_id and day = p_day for update;
+  if not found then
+    if p_expected_version is not null then perform private.fail('conflict: this schedule was changed by someone else; reload and try again', 'PT409'); end if;
+    insert into public.svs_schedule_days (event_id, day, updated_by) values (p_event_id, p_day, auth.uid())
+      on conflict do nothing;
+    if not found then perform private.fail('conflict: this schedule was changed by someone else; reload and try again', 'PT409'); end if;
+    select * into v_row from public.svs_schedule_days where event_id = p_event_id and day = p_day for update;
+  elsif p_expected_version is distinct from v_row.version then
+    perform private.fail('conflict: this schedule was changed by someone else; reload and try again', 'PT409');
+  end if;
+
+  -- Validate: shape, slot range, no duplicate slot, no duplicate member, members only.
+  select count(*) into v_bad from jsonb_array_elements(p_slots) e
+   where jsonb_typeof(e) <> 'object' or (e ->> 'slot') !~ '^[0-9]{1,2}$' or (e ->> 'slot')::int > 47
+      or (e ->> 'user_id') !~ '^[0-9a-f-]{36}$' or jsonb_typeof(coalesce(e -> 'manual', 'false')) <> 'boolean';
+  if v_bad > 0 then perform private.fail('Invalid schedule entry.'); end if;
+  if (select count(*) from jsonb_array_elements(p_slots)) <> (select count(distinct e ->> 'slot') from jsonb_array_elements(p_slots) e) then
+    perform private.fail('Two members cannot share one time slot.');
+  end if;
+  if (select count(*) from jsonb_array_elements(p_slots)) <> (select count(distinct e ->> 'user_id') from jsonb_array_elements(p_slots) e) then
+    perform private.fail('A member can only hold one time slot per day.');
+  end if;
+  if exists (select 1 from jsonb_array_elements(p_slots) e
+              where not exists (select 1 from public.core_profiles p where p.user_id = (e ->> 'user_id')::uuid
+                                   and p.account_status = 'active' and p.account_class = 'state_member')) then
+    perform private.fail('Only approved State 3915 members can be appointed.');
+  end if;
+
+  -- Optimizer results (automatic, non-manual placements) are Owner-only and must
+  -- come from submitted bags. Administrators keep manual assignments: they may
+  -- add/remove manual placements, clear automatic ones, and keep automatic
+  -- placements exactly as already saved, but never introduce new ones.
+  if not private.is_owner() then
+    if exists (select 1 from jsonb_array_elements(p_slots) e
+                where not coalesce((e ->> 'manual')::boolean, false)
+                  and not exists (select 1 from public.svs_appointments a
+                                   where a.event_id = p_event_id and a.day = p_day and not a.manual
+                                     and a.slot_idx = (e ->> 'slot')::int and a.user_id = (e ->> 'user_id')::uuid)) then
+      perform private.fail('Only the Owner can save optimizer results. Assign members manually instead.', '42501');
+    end if;
+  elsif exists (select 1 from jsonb_array_elements(p_slots) e
+                 where not coalesce((e ->> 'manual')::boolean, false)
+                   and not exists (select 1 from public.svs_appointments a
+                                    where a.event_id = p_event_id and a.day = p_day and not a.manual
+                                      and a.slot_idx = (e ->> 'slot')::int and a.user_id = (e ->> 'user_id')::uuid)
+                   and not exists (select 1 from public.svs_bags b where b.event_id = p_event_id
+                                      and b.user_id = (e ->> 'user_id')::uuid and b.submitted is not null)) then
+    perform private.fail('Optimizer results can only place members whose bag is submitted. Reload and run it again.');
+  end if;
+
+  select coalesce(jsonb_agg(jsonb_build_object('slot', slot_idx, 'user_id', user_id, 'manual', manual) order by slot_idx), '[]')
+    into v_old from public.svs_appointments where event_id = p_event_id and day = p_day;
+  select coalesce(jsonb_agg(jsonb_build_object('slot', (e ->> 'slot')::int, 'user_id', e ->> 'user_id', 'manual', coalesce((e ->> 'manual')::boolean, false)) order by (e ->> 'slot')::int), '[]')
+    into v_new from jsonb_array_elements(p_slots) e;
+
+  delete from public.svs_appointments where event_id = p_event_id and day = p_day;
+  insert into public.svs_appointments (event_id, day, slot_idx, user_id, manual, assigned_by)
+  select p_event_id, p_day, (e ->> 'slot')::int, (e ->> 'user_id')::uuid, coalesce((e ->> 'manual')::boolean, false), auth.uid()
+    from jsonb_array_elements(p_slots) e;
+
+  update public.svs_schedule_days
+     set published = false, version = version + 1, updated_at = now(), updated_by = auth.uid()
+   where event_id = p_event_id and day = p_day returning version into v_version;
+
+  if v_old is distinct from v_new then
+    perform private.audit('svs', 'schedule_day', p_event_id || ':' || p_day, 'save', 'appointments', v_old, v_new, null, 'admin');
+  end if;
+  if v_row.published then
+    perform private.audit('svs', 'schedule_day', p_event_id || ':' || p_day, 'unpublish', 'published', 'true', 'false', 'Edited after publishing', 'admin');
+  end if;
+  return v_version;
+end $$;
 
 -- -----------------------------------------------------------------------------
 -- 6. SVS bag privacy: the player, the Owner, and the alliance's verified R5
@@ -581,8 +736,10 @@ end $$;
 create or replace function public.core_decide_member(p_user_id uuid, p_approve boolean, p_expected_version int,
   p_alliance_id uuid default null, p_reason text default null)
 returns void language plpgsql security definer set search_path = '' as $$
-declare v_p public.core_profiles%rowtype; v_leader boolean := false; v_my uuid;
+declare v_p public.core_profiles%rowtype; v_leader boolean := false; v_my uuid; v_dest uuid;
 begin
+  perform private.lock_authority();
+  perform 1 from public.core_profiles where user_id = p_user_id for update;
   if private.is_admin() then
     perform private.require_account_action(p_user_id);
   else
@@ -603,13 +760,17 @@ begin
   if v_p.account_class <> 'state_member' or v_p.account_status <> 'pending' then
     perform private.fail('Only pending State 3915 member registrations can be decided.');
   end if;
-  if p_approve and p_alliance_id is not null
-     and not exists (select 1 from public.core_alliances a where a.id = p_alliance_id and a.active) then
-    perform private.fail('Unknown or inactive alliance.');
+  -- The effective destination (the leader's own alliance, or the alliance an
+  -- administrator chose) must be active; locked so it cannot be deactivated
+  -- before this approval commits.
+  v_dest := case when v_leader then v_my else p_alliance_id end;
+  if p_approve and v_dest is not null then
+    perform 1 from public.core_alliances a where a.id = v_dest and a.active for share;
+    if not found then perform private.fail('Unknown or inactive alliance.'); end if;
   end if;
   update public.core_profiles set
     account_status = case when p_approve then 'active' else 'rejected' end::public.core_account_status,
-    alliance_id = case when p_approve then case when v_leader then v_my else p_alliance_id end else alliance_id end,
+    alliance_id = case when p_approve then v_dest else alliance_id end,
     approved_at = case when p_approve then now() end,
     approved_by = case when p_approve then auth.uid() end,
     status_reason = p_reason, status_changed_at = now(), status_changed_by = auth.uid(),
@@ -663,6 +824,7 @@ create or replace function public.core_svc_correct_gamer_id(p_actor uuid, p_targ
 returns text language plpgsql security definer set search_path = '' as $$
 declare v_domain text; v_cur text; v_email text;
 begin
+  perform 1 from public.core_admins where user_id = p_actor for share;   -- authorization checked after the lock
   if not private.is_admin_uid(p_actor) then perform private.fail('Only administrators can correct Gamer IDs.', '42501'); end if;
   if not private.can_act_on_account(p_actor, p_target) then perform private.fail('This account is protected.', '42501'); end if;
   perform private.require_reason(p_reason);
@@ -685,6 +847,60 @@ begin
   perform private.set_context(p_reason);
   update public.core_profiles set gamer_id = p_new_gamer_id, version = version where user_id = p_target;
   return p_new_gamer_id || '@' || v_domain;
+end $$;
+
+-- Current Gamer ID and login of an account, for the correction Edge Function.
+-- Authorization is checked BEFORE anything is read; every refusal (not an
+-- administrator, protected account, unknown account) gives the same answer,
+-- so the endpoint cannot be used to discover accounts.
+create or replace function public.core_svc_gamer_id_state(p_actor uuid, p_target uuid)
+returns table (gamer_id text, login text, consistent boolean)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not coalesce(private.is_admin_uid(p_actor) and private.can_act_on_account(p_actor, p_target)
+                  and exists (select 1 from public.core_profiles p where p.user_id = p_target), false) then
+    perform private.fail('Not allowed.', '42501');
+  end if;
+  return query
+    select p.gamer_id, lower(u.email)::text, lower(u.email) is not distinct from p.gamer_id || '@' || s.login_domain
+      from public.core_profiles p left join auth.users u on u.id = p.user_id cross join public.core_site_settings s
+     where p.user_id = p_target;
+end $$;
+
+-- Owner recovery for an account left with a login that differs from its Gamer
+-- ID (interrupted or failed correction). Run in the Supabase SQL Editor (only
+-- the Owner has dashboard access); not callable from the website or the API.
+-- Aligns the profile to the login, which is the credential the player signs in
+-- with; nothing in Auth is changed. Audited with the reason.
+--   select * from private.login_mismatch_report();
+--   select private.owner_resolve_login_mismatch('<user id>', '<reason>');
+create or replace function private.login_mismatch_report()
+returns table (user_id uuid, ingame_name text, gamer_id text, login text)
+language sql stable security definer set search_path = '' as $$
+  select p.user_id, p.ingame_name, p.gamer_id, u.email::text
+    from public.core_profiles p left join auth.users u on u.id = p.user_id cross join public.core_site_settings s
+   where lower(u.email) is distinct from p.gamer_id || '@' || s.login_domain
+$$;
+create or replace function private.owner_resolve_login_mismatch(p_target uuid, p_reason text)
+returns text language plpgsql security definer set search_path = '' as $$
+declare v_email text; v_domain text; v_local text; v_cur text;
+begin
+  perform private.require_reason(p_reason);
+  select login_domain into v_domain from public.core_site_settings;
+  select gamer_id into v_cur from public.core_profiles where user_id = p_target for update;
+  if not found then perform private.fail('Account not found.'); end if;
+  select lower(email) into v_email from auth.users where id = p_target for update;
+  if v_email is null then perform private.fail('This account has no login.'); end if;
+  if v_email = v_cur || '@' || v_domain then perform private.fail('Login and Gamer ID already match.'); end if;
+  if right(v_email, char_length(v_domain) + 1) <> '@' || v_domain then perform private.fail('The login is not a website login address.'); end if;
+  v_local := left(v_email, char_length(v_email) - char_length(v_domain) - 1);
+  if v_local !~ '^[0-9]{1,20}$' then perform private.fail('The login does not contain a valid Gamer ID.'); end if;
+  if exists (select 1 from public.core_profiles where gamer_id = v_local and user_id <> p_target) then
+    perform private.fail('Another account already uses that Gamer ID.');
+  end if;
+  perform private.set_context('Owner login recovery: ' || btrim(p_reason));
+  update public.core_profiles set gamer_id = v_local, version = version where user_id = p_target;
+  return v_local;
 end $$;
 
 -- Owner check: accounts whose login does not match their Gamer ID.
@@ -723,5 +939,11 @@ grant execute on function public.core_manage_member(uuid, int, jsonb), public.co
   public.alliance_overview(uuid, uuid), public.alliance_stats(uuid, uuid), public.svs_bag_status(uuid),
   public.core_login_mismatches() to authenticated;
 grant execute on function public.core_svc_correct_gamer_id(uuid, uuid, text, text, text) to service_role;
+revoke execute on function public.core_svc_gamer_id_state(uuid, uuid) from public, anon, authenticated, service_role;
+grant execute on function public.core_svc_gamer_id_state(uuid, uuid) to service_role;
+revoke execute on function private.lock_authority(), private.alliance_deactivation_revoke(),
+  private.login_mismatch_report(), private.owner_resolve_login_mismatch(uuid, text)
+  from public, anon, authenticated, service_role;
+grant execute on function private.lock_authority() to authenticated;
 
 commit;

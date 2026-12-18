@@ -291,6 +291,83 @@ set role authenticated; select test.login('6104');
 select test.throws($$select * from public.alliance_overview(test.cal('AAA'), test.id('svs'))$$, '%own alliance%', 'O9c Active member without an alliance cannot view an alliance');
 reset role;
 
+-- Optimizer results: Owner only, submitted bags only; admins keep manual assignments --------
+create function test.nobag() returns uuid language sql security definer as $$
+  select p.user_id from public.core_profiles p where p.account_class = 'state_member' and p.account_status = 'active'
+     and not exists (select 1 from public.svs_bags b where b.user_id = p.user_id and b.event_id = test.id('svs') and b.submitted is not null)
+     and not private.is_admin_uid(p.user_id) order by p.gamer_id limit 1 $$;
+create function test.day2() returns jsonb language sql security definer as $$
+  select coalesce(jsonb_agg(jsonb_build_object('slot', slot_idx, 'user_id', user_id, 'manual', manual) order by slot_idx), '[]')
+    from public.svs_appointments where event_id = test.id('svs') and day = 'Day 2 — Research' $$;
+grant execute on all functions in schema test to anon, authenticated, service_role;
+set role authenticated; select test.login('2001');
+select test.runs($$select public.svs_save_schedule_day(test.id('svs'), 'Day 2 — Research',
+  test.day2() || jsonb_build_array(jsonb_build_object('slot', 7, 'user_id', test.uid('6103'), 'manual', true)), test.dayver('Day 2 — Research'))$$, 'OPT1 Administrator adds a manual assignment, keeping saved optimizer placements');
+select test.throws($$select public.svs_save_schedule_day(test.id('svs'), 'Day 2 — Research',
+  test.day2() || jsonb_build_array(jsonb_build_object('slot', 8, 'user_id', test.uid('6102'), 'manual', false)), test.dayver('Day 2 — Research'))$$, '%Only the Owner can save optimizer results%', 'OPT2 Administrator cannot save a new optimizer placement');
+select test.throws($$select public.svs_save_schedule_day(test.id('svs'), 'Day 2 — Research',
+  (select jsonb_agg(case when (e ->> 'manual')::boolean then e else jsonb_set(e, '{slot}', to_jsonb((e ->> 'slot')::int + 20)) end) from jsonb_array_elements(test.day2()) e), test.dayver('Day 2 — Research'))$$, '%Only the Owner can save optimizer results%', 'OPT3 Administrator cannot move an optimizer placement');
+select test.runs($$select public.svs_save_schedule_day(test.id('svs'), 'Day 2 — Research',
+  (select coalesce(jsonb_agg(e), '[]') from jsonb_array_elements(test.day2()) e where (e ->> 'manual')::boolean), test.dayver('Day 2 — Research'))$$, 'OPT4 Administrator can clear optimizer placements (reset)');
+select test.login('1000');
+select test.throws($$select public.svs_save_schedule_day(test.id('svs'), 'Day 2 — Research',
+  test.day2() || jsonb_build_array(jsonb_build_object('slot', 9, 'user_id', test.nobag(), 'manual', false)), test.dayver('Day 2 — Research'))$$, '%bag is submitted%', 'OPT5 Owner cannot save an optimizer placement without a submitted bag');
+select test.runs($$select public.svs_save_schedule_day(test.id('svs'), 'Day 2 — Research',
+  test.day2() || jsonb_build_array(jsonb_build_object('slot', 9, 'user_id', test.uid('6102'), 'manual', false)), test.dayver('Day 2 — Research'))$$, 'OPT6 Owner saves an optimizer placement backed by a submitted bag');
+select test.runs($$select public.svs_save_schedule_day(test.id('svs'), 'Day 2 — Research',
+  test.day2() || jsonb_build_array(jsonb_build_object('slot', 10, 'user_id', test.nobag(), 'manual', true)), test.dayver('Day 2 — Research'))$$, 'OPT7 Owner may still assign anyone manually');
+reset role;
+
+-- Inactive alliances --------------------------------------------------------------------------
+set role authenticated; select test.login('1000'); select public.core_set_registration_open(true); reset role;
+select test.reg('6308', 'ApplicantE', 'R1', 'false', 'AAA');
+select test.reg('6309', 'ApplicantF', 'R1', 'false', 'AAA');
+set role authenticated; select test.login('1000'); select public.core_set_registration_open(false);
+select public.core_manage_member(test.uid('6306'), test.pver('6306'), jsonb_build_object('alliance_id', test.cal('AAA')));
+select public.core_set_alliance_role(test.uid('6306'), 'leader');
+select public.core_manage_member(test.uid('6305'), test.pver('6305'), jsonb_build_object('alliance_id', test.cal('AAA')));
+select public.core_set_alliance_role(test.uid('6305'), 'officer');
+reset role;
+create function test.alver(p_tag text) returns int language sql security definer as $$ select version from public.core_alliances where tag = p_tag $$;
+grant execute on all functions in schema test to anon, authenticated, service_role;
+select test.ok(test.role('6306') = 'leader' and test.role('6305') = 'officer', 'IA0 AAA has a verified R5 and an authorized R4');
+-- Layer 1: even if privileges still existed, an inactive alliance gives them no power.
+alter table public.core_alliances disable trigger core_alliances_role_revoke;
+set role authenticated; select test.login('1000');
+update public.core_alliances set active = false, version = test.alver('AAA') where tag = 'AAA';
+select test.login('6306');
+select test.throws($$select public.core_decide_member(test.uid('6308'), true, test.pver('6308'))$$, '%verified R5%', 'IA1 Leader of an inactive alliance cannot approve registrations');
+select test.throws($$select public.core_manage_member(test.uid('6301'), test.pver('6301'), '{"farm_account":true}')$$, '%permission%', 'IA2 Leader of an inactive alliance cannot manage members');
+select test.throws($$select public.core_set_alliance_role(test.uid('6305'), null)$$, '%cannot revoke%', 'IA3 Leader of an inactive alliance cannot change privileges');
+select test.ok(test.n($$select 1 from public.svs_bags where user_id = test.uid('6103')$$) = 0, 'IA4 Leader of an inactive alliance cannot see members'' bags');
+select test.ok((select bool_and(gamer_id is null) from public.alliance_overview(test.cal('AAA'), test.id('svs'))), 'IA5 Leader of an inactive alliance gets no leadership roster');
+select test.login('6305');
+select test.throws($$select public.core_manage_member(test.uid('6301'), test.pver('6301'), '{"farm_account":true}')$$, '%permission%', 'IA6 R4 of an inactive alliance cannot manage members');
+select test.login('1000');
+select test.throws($$select public.core_set_alliance_role(test.uid('6301'), 'leader')$$, '%inactive%', 'IA7 No privilege can be granted in an inactive alliance');
+update public.core_alliances set active = true, version = test.alver('AAA') where tag = 'AAA';
+reset role;
+alter table public.core_alliances enable trigger core_alliances_role_revoke;
+-- Layer 2: deactivation revokes every privilege of the alliance; reactivation restores none.
+set role authenticated; select test.login('1000');
+update public.core_alliances set active = false, version = test.alver('AAA') where tag = 'AAA';
+reset role;
+select test.ok(test.role('6306') is null and test.role('6305') is null, 'IA8 Deactivation revoked the R5 and R4 privileges');
+select test.ok((select count(*) from public.core_audit_log where entity_type = 'alliance_role' and action = 'auto_revoke' and reason = 'Alliance deactivated') = 2, 'IA9 Revocations audited');
+set role authenticated; select test.login('1000');
+select test.throws($$select public.core_decide_member(test.uid('6308'), true, test.pver('6308'), test.cal('AAA'))$$, '%inactive%', 'IA10 Nobody can approve into an inactive alliance');
+update public.core_alliances set active = true, version = test.alver('AAA') where tag = 'AAA';
+reset role;
+select test.ok(test.role('6306') is null and test.role('6305') is null, 'IA11 Reactivation does not restore revoked privileges');
+set role authenticated; select test.login('6306');
+select test.throws($$select public.core_decide_member(test.uid('6308'), true, test.pver('6308'))$$, '%verified R5%', 'IA12 Former leader cannot approve after reactivation');
+select test.login('1000');
+select test.runs($$select public.core_set_alliance_role(test.uid('6306'), 'leader')$$, 'IA13 Owner re-verifies the R5 explicitly');
+select test.login('6306');
+select test.runs($$select public.core_decide_member(test.uid('6308'), true, test.pver('6308'))$$, 'IA14 Re-verified leader approves again');
+reset role;
+select test.ok((select alliance_id = test.cal('AAA') from public.core_profiles where gamer_id = '6308'), 'IA15 Approved into the active alliance');
+
 -- Gamer ID correction (Edge Function path, service role) --------------------------------
 create table test.g as select test.uid('6103') as id;
 create function test.g6103() returns uuid language sql stable security definer as $$ select id from test.g $$;
@@ -323,3 +400,28 @@ update auth.users set email = '6183@login.state3915-test.gg' where id = test.g61
 set role authenticated; select test.login('1000');
 select test.ok((select count(*) from public.core_login_mismatches()) = 0, 'G15 After the login change nothing is out of step');
 reset role;
+
+-- Gamer ID endpoint: authorization before any account information ----------------------
+set role authenticated; select test.login('2001');
+select test.throws($$select * from public.core_svc_gamer_id_state(test.uid('2001'), test.g6103())$$, '%permission denied%', 'G16 Browsers cannot call the account-state function');
+reset role; set role service_role;
+select test.throws($$select * from public.core_svc_gamer_id_state(test.uid('5001'), test.g6103())$$, 'Not allowed.', 'G17 Non-administrator learns nothing (Not allowed)');
+select test.throws($$select * from public.core_svc_gamer_id_state(test.uid('5001'), '00000000-0000-0000-0000-000000000000')$$, 'Not allowed.', 'G18 Non-administrator: unknown account gives the same answer');
+select test.throws($$select * from public.core_svc_gamer_id_state(test.uid('2001'), test.uid('1000'))$$, 'Not allowed.', 'G19 Administrator cannot read the Owner''s account');
+select test.throws($$select * from public.core_svc_gamer_id_state(test.uid('2001'), '00000000-0000-0000-0000-000000000000')$$, 'Not allowed.', 'G20 Unknown account: same answer as a refusal');
+select test.ok((select consistent and gamer_id = '6183' from public.core_svc_gamer_id_state(test.uid('2001'), test.g6103())), 'G21 Administrator reads a member''s Gamer ID and login state');
+-- Interrupted correction: profile changed, login not.
+select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6183', '6184', 'Typo in registration again');
+select test.ok(not (select consistent from public.core_svc_gamer_id_state(test.uid('2001'), test.g6103())), 'G22 Interrupted correction shows as inconsistent');
+select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6184', '6185', 'Yet another correction')$$, '%do not match%', 'G23 Further corrections refused while inconsistent');
+reset role; set role authenticated; select test.login('1000');
+select test.throws($$select private.owner_resolve_login_mismatch(test.g6103(), 'Recovery after interrupted correction')$$, '%permission denied%', 'G24 Recovery cannot be run from the website, even by the Owner''s session');
+reset role; set role service_role;
+select test.throws($$select private.owner_resolve_login_mismatch(test.g6103(), 'Recovery after interrupted correction')$$, '%permission denied%', 'G25 Recovery cannot be run through the API');
+reset role;
+select test.ok((select count(*) from private.login_mismatch_report() where user_id = test.g6103()) = 1, 'G26 SQL Editor report lists the mismatched account');
+select test.throws($$select private.owner_resolve_login_mismatch(test.g6103(), 'short')$$, '%reason%', 'G27 Recovery requires a reason');
+select test.ok(private.owner_resolve_login_mismatch(test.g6103(), 'Recovery after interrupted correction') = '6183', 'G28 Recovery aligns the Gamer ID to the login');
+select test.ok((select count(*) from private.login_mismatch_report()) = 0, 'G29 No mismatches remain');
+select test.ok((select count(*) from public.core_audit_log where field = 'gamer_id' and reason = 'Owner login recovery: Recovery after interrupted correction') = 1, 'G30 Recovery audited');
+select test.throws($$select private.owner_resolve_login_mismatch(test.g6103(), 'Recovery after interrupted correction')$$, '%already match%', 'G31 Recovery refuses accounts that already match');
