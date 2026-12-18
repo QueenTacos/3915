@@ -4,7 +4,7 @@
 -- new functions; restores the previous registration, approval and schedule-save functions,
 -- SVS bag read and audit read policies, administrator bag edit and bag audit
 -- exactly as before.
--- Keeps core_edit_member_details (it existed before this migration).
+-- Restores core_edit_member_details to its pre-migration production text (it is kept).
 begin;
 set local lock_timeout = '10s';
 drop trigger if exists core_profiles_role_autorevoke on public.core_profiles;
@@ -28,6 +28,9 @@ create policy audit_read on public.core_audit_log for select to authenticated
   using (private.is_owner() or (visibility = 'admin' and private.is_admin()));
 drop policy if exists svs_bags_read on public.svs_bags;
 create policy svs_bags_read on public.svs_bags for select to authenticated
+  using ((user_id = auth.uid() and private.is_member()) or private.is_admin());
+drop policy if exists svs_bag_read on public.svs_bag_items;
+create policy svs_bag_read on public.svs_bag_items for select to authenticated
   using ((user_id = auth.uid() and private.is_member()) or private.is_admin());
 drop function if exists private.can_read_bag(uuid);
 drop function if exists private.bag_points(jsonb, text);
@@ -247,6 +250,94 @@ begin
     version = p_expected_version
   where user_id = p_user_id;
 end $$;
+
+-- Older administrative paths and the older bag store, exactly as before.
+create or replace function private.require_account_action(p_target uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not private.is_admin() then
+    perform private.fail('Only administrators can do this.', '42501');
+  end if;
+  if not private.can_act_on_account(auth.uid(), p_target) then
+    perform private.fail('This account is protected. Only the Owner can act on administrators.', '42501');
+  end if;
+end $$;
+
+create or replace function public.core_set_member_alliance(p_user_id uuid, p_alliance_id uuid,
+  p_expected_version int, p_reason text)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not private.is_admin() then perform private.fail('Only administrators can do this.', '42501'); end if;
+  -- The Owner may set any alliance; admins may set their own and members' but not other admins'.
+  if p_user_id <> auth.uid() and not private.can_act_on_account(auth.uid(), p_user_id) then
+    perform private.fail('This account is protected. Only the Owner can act on administrators.', '42501');
+  end if;
+  perform private.require_reason(p_reason);
+  perform private.set_context(p_reason);
+  if p_alliance_id is not null and not exists (select 1 from public.core_alliances a where a.id = p_alliance_id and a.active) then
+    perform private.fail('Unknown or inactive alliance.');
+  end if;
+  update public.core_profiles set alliance_id = p_alliance_id, version = p_expected_version
+   where user_id = p_user_id and account_class = 'state_member';
+  if not found then perform private.fail('State 3915 member account not found.'); end if;
+end $$;
+
+create or replace function public.svs_projected_points(p_event_id uuid, p_user_id uuid default null)
+returns table (day_number int, projected_points numeric)
+language plpgsql stable security definer set search_path = '' as $$
+declare v_user uuid := coalesce(p_user_id, auth.uid());
+begin
+  if v_user = auth.uid() then
+    if not (private.is_member() or private.is_admin()) then
+      perform private.fail('Only approved members can view projections.', '42501');
+    end if;
+  elsif not private.is_admin() then
+    perform private.fail('You can only view your own projected points.', '42501');
+  end if;
+  return query
+    select coalesce(r.day_number, -1), sum(b.quantity * r.points_per_unit)
+    from public.svs_bag_items b
+    join lateral (
+      select x.* from public.svs_scoring_rules x
+       where x.item_key = b.item_key and (x.event_id = p_event_id or x.event_id is null)
+       order by (x.event_id is null)   -- event-specific rule wins over the default
+       limit 1) r on true
+    where b.user_id = v_user
+    group by 1 order by 1;
+end $$;
+
+create or replace function public.svs_admin_set_bag_item(p_user_id uuid, p_item_key text, p_quantity numeric,
+  p_expected_version int, p_reason text)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not private.is_admin() then perform private.fail('Only administrators can do this.', '42501'); end if;
+  perform private.require_reason(p_reason);
+  perform private.set_context(p_reason);
+  if p_expected_version is null then
+    insert into public.svs_bag_items (user_id, item_key, quantity) values (p_user_id, p_item_key, p_quantity);
+  else
+    update public.svs_bag_items set quantity = p_quantity, version = p_expected_version
+     where user_id = p_user_id and item_key = p_item_key;
+    if not found then perform private.fail('Bag item not found.'); end if;
+  end if;
+end $$;
+
+create or replace function public.core_edit_member_details(p_user_id uuid, p_expected_version integer, p_ingame_name text, p_current_state integer, p_alliance_id uuid, p_alliance_text text)
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
+as $function$
+begin
+ if not private.is_admin() or (p_user_id is distinct from auth.uid() and not private.can_act_on_account(auth.uid(),p_user_id)) then raise exception 'Account protected' using errcode='42501'; end if;
+ if p_ingame_name is null or char_length(btrim(p_ingame_name)) not between 1 and 40 or p_current_state is null or p_current_state not between 1 and 99999 then raise exception 'Invalid name or state'; end if;
+ if p_alliance_id is not null and not exists(select 1 from public.core_alliances where id=p_alliance_id and active) then raise exception 'Unknown or inactive alliance'; end if;
+ perform private.set_context('Administrative profile correction');
+ update public.core_profiles set ingame_name=btrim(p_ingame_name),current_state=p_current_state,alliance_id=case when account_class='state_member' then p_alliance_id else alliance_id end,alliance_text=case when account_class='transfer_leader' then nullif(left(btrim(p_alliance_text),40),'') else alliance_text end,version=p_expected_version where user_id=p_user_id;
+ if not found then raise exception 'Account not found'; end if;
+end $function$;
+
+grant execute on function public.core_svc_authorize_gamer_id_correction(uuid, uuid, text, text) to service_role;
 
 revoke update (farm_account) on public.core_profiles from authenticated;
 alter table public.core_profiles drop column if exists game_rank, drop column if exists farm_account;

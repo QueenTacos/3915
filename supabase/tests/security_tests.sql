@@ -453,13 +453,18 @@ set role authenticated;
 select test.login('5001');
 select test.throws($$insert into public.svs_scoring_rules (item_key, points_per_unit, day_number) values ('speedup_min', 999, 2)$$, '%row-level security%', 'S16 Members cannot change scoring');
 select test.login('2001');
-select test.ok(test.n('select * from public.svs_bag_items') = 1 and test.n('select * from public.svs_scores') = 2, 'S17 Admin sees bag information and scores across alliances');
-select test.throws($$select public.svs_admin_set_bag_item(test.uid('5001'), 'speedup_min', 50, test.bagv('5001','speedup_min'), 'short')$$, '%reason%', 'S18 Admin edit of another player''s bag needs a reason');
+select test.ok(test.n('select * from public.svs_bag_items') = 0 and test.n('select * from public.svs_scores') = 2, 'S17 Admin sees scores across alliances but no individual bag items (Migration 9)');
+select test.throws($$select public.svs_admin_set_bag_item(test.uid('5001'), 'speedup_min', 50, test.bagv('5001','speedup_min'), 'Corrected after screenshot check')$$, '%Only the Owner%', 'S17a Admin cannot edit another player''s bag items (Migration 9)');
+select test.throws($$select * from public.svs_projected_points(test.id('svs'), test.uid('5001'))$$, '%own projected points%', 'S17b Admin cannot read another player''s projected points (Migration 9)');
+select test.login('1000');
+select test.ok(test.n('select * from public.svs_bag_items') = 1, 'S17c Owner sees every bag item');
+select test.throws($$select public.svs_admin_set_bag_item(test.uid('5001'), 'speedup_min', 50, test.bagv('5001','speedup_min'), 'short')$$, '%reason%', 'S18 Owner edit of another player''s bag needs a reason');
+select test.login('2001');
 update public.svs_bag_items set quantity = 1 where user_id = test.uid('5001');
 reset role;
 select test.ok(test.bagq('5001', 'speedup_min') = 1200, 'S19 Admin cannot bypass the reason with a direct edit (nothing changed)');
-set role authenticated; select test.login('2001');
-select test.runs($$select public.svs_admin_set_bag_item(test.uid('5001'), 'speedup_min', 900, test.bagv('5001','speedup_min'), 'Corrected after screenshot check')$$, 'S20 Admin edit with a reason');
+set role authenticated; select test.login('1000');
+select test.runs($$select public.svs_admin_set_bag_item(test.uid('5001'), 'speedup_min', 900, test.bagv('5001','speedup_min'), 'Corrected after screenshot check')$$, 'S20 Owner edit with a reason');
 select test.login('1000');
 select test.throws($$select public.svs_admin_set_score(test.id('svs'), test.uid('5002'), 1, 1, 1, 'tiny')$$, '%reason%', 'S21 The Owner also needs a reason');
 select test.runs($$select public.svs_admin_set_score(test.id('svs'), test.uid('5002'), 1, 410000, 1, 'Owner correction from in-game report')$$, 'S22 Owner edit with a reason');
@@ -468,14 +473,14 @@ select test.login('5001');
 select test.ok(test.n('select * from public.svs_bag_admin_notes') = 0, 'S24 Members cannot read confidential bag notes, even their own');
 reset role;
 select test.ok((select count(*) from public.core_audit_log where module = 'svs' and entity_type = 'bag_item' and action = 'update'
-                  and affected_user_id = test.uid('5001') and actor_user_id = test.uid('2001') and field = 'quantity'
+                  and affected_user_id = test.uid('5001') and actor_user_id = test.uid('1000') and field = 'quantity'
                   and old_value = '1200' and new_value = '900' and reason = 'Corrected after screenshot check') = 1,
-  'S25 Audit has admin, affected player, field, old, new, reason and UTC time');
+  'S25 Audit has the editor, affected player, field, old, new, reason and UTC time');
 select test.ok((select count(*) from public.core_audit_log where module = 'svs' and entity_type = 'score' and actor_user_id = test.uid('1000')
                   and affected_user_id = test.uid('5002') and reason = 'Owner correction from in-game report') = 1, 'S26 Owner edits are audited the same way');
 -- Atomicity: if the audit entry cannot be written, the change is not saved.
 alter table public.core_audit_log add constraint test_block_svs check (module <> 'svs' or reason <> 'audit will fail');
-set role authenticated; select test.login('2001');
+set role authenticated; select test.login('1000');
 select test.throws($$select public.svs_admin_set_bag_item(test.uid('5001'), 'speedup_min', 1, test.bagv('5001','speedup_min'), 'audit will fail')$$, '%test_block_svs%', 'S27 Audit failure aborts the change');
 reset role;
 alter table public.core_audit_log drop constraint test_block_svs;

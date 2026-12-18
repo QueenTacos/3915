@@ -31,8 +31,10 @@
 --     (core_svc_correct_gamer_id), plus an Owner check for login mismatches.
 --
 -- Replaced (restored by the rollback script): handle_new_auth_user,
--- core_decide_member, svs_bags_read and audit_read policies,
--- svs_admin_save_bag, svs_bags_audit.
+-- core_decide_member, require_account_action, core_set_member_alliance,
+-- core_edit_member_details, svs_save_schedule_day, svs_projected_points,
+-- svs_admin_set_bag_item, svs_admin_save_bag, svs_bags_audit; the svs_bags_read,
+-- svs_bag_read and audit_read policies; the old Gamer ID function's grant.
 -- core_edit_member_details is recorded exactly as it exists in production (it
 -- was created outside the migrations).
 -- =============================================================================
@@ -70,10 +72,36 @@ begin
      and column_name not in ('game_rank', 'farm_account');
   execute format('select count(*) || '':'' || md5(coalesce(string_agg(r::text, E''\n'' order by r::text), '''')) from (select %s from public.core_profiles) r', cols) into v;
   item := 'table core_profiles (existing columns)'; value := v; return next;
-  item := 'logins'; value := (select count(*) || ':' || md5(coalesce(string_agg(id::text || lower(email) || coalesce(encrypted_password, ''), ',' order by id), '')) from auth.users); return next;
-  item := 'identities'; value := (select count(*)::text from auth.identities); return next;
+  -- Auth users and identities: full contents of every column that holds a
+  -- credential, identity or account state (sign-in timestamps excluded, so a
+  -- normal sign-in between install and check is not reported as a change).
+  select string_agg(format('x.%I', column_name), ', ' order by column_name) into cols
+    from information_schema.columns where table_schema = 'auth' and table_name = 'users'
+     and column_name in ('id', 'aud', 'role', 'email', 'encrypted_password', 'email_confirmed_at', 'raw_app_meta_data',
+                         'raw_user_meta_data', 'is_super_admin', 'phone', 'phone_confirmed_at', 'banned_until',
+                         'deleted_at', 'is_sso_user', 'is_anonymous', 'instance_id', 'created_at');
+  execute format('select count(*) || '':'' || md5(coalesce(string_agg(row(%s)::text, E''\n'' order by x.id), '''')) from auth.users x', cols) into v;
+  item := 'auth users (credentials and account state)'; value := v; return next;
+  execute format('select md5(coalesce(string_agg(row(%s)::text, E''\n'' order by x.id), '''')) from auth.users x
+                   where x.id = (select user_id from public.core_owner)', cols) into v;
+  item := 'Owner login, password and account state'; value := v; return next;
+  select string_agg(format('x.%I', column_name), ', ' order by column_name) into cols
+    from information_schema.columns where table_schema = 'auth' and table_name = 'identities'
+     and column_name in ('id', 'provider_id', 'user_id', 'identity_data', 'provider', 'created_at');
+  execute format('select count(*) || '':'' || md5(coalesce(string_agg(row(%s)::text, E''\n'' order by x.id::text), '''')) from auth.identities x', cols) into v;
+  item := 'auth identities (contents)'; value := v; return next;
   item := 'owner'; value := (select user_id::text from public.core_owner); return next;
-  item := 'audit entries (at least)'; value := (select count(*)::text from public.core_audit_log); return next;
+  -- Audit history: every entry that existed before the install, in full.
+  item := 'audit history (entries up to install)';
+  value := (select count(*) || ':' || md5(coalesce(string_agg(a::text, E'\n' order by a.id), ''))
+              from public.core_audit_log a
+             where a.id <= coalesce((select b.value::bigint from private.install_baseline_20261218 b where b.item = 'audit last entry id'),
+                                    (select max(id) from public.core_audit_log), 0));
+  return next;
+  item := 'audit last entry id';
+  value := coalesce((select b.value from private.install_baseline_20261218 b where b.item = 'audit last entry id'),
+                    (select coalesce(max(id), 0)::text from public.core_audit_log));
+  return next;
 end $$;
 revoke execute on function private.install_fingerprint_20261218() from public, anon, authenticated, service_role;
 create table private.install_baseline_20261218 (item text primary key, value text, taken_at timestamptz not null default now());
@@ -914,6 +942,122 @@ begin
     cross join public.core_site_settings s
    where lower(u.email) is distinct from p.gamer_id || '@' || s.login_domain;
 end $$;
+
+
+-- -----------------------------------------------------------------------------
+-- 9. Existing administrative paths brought under the same protections
+--    * require_account_action (used by account status, reclassification,
+--      profile and approval functions), core_set_member_alliance and
+--      core_edit_member_details: caller's authority and the target are locked
+--      first; every permission check runs after the locks.
+--    * Older SVS bag store (svs_bag_items; unused by the website): same privacy
+--      as svs_bags. Read: player, Owner, alliance leadership. Edit by others:
+--      Owner only. Projected points of another player: same rule.
+--    * core_svc_authorize_gamer_id_correction (superseded by
+--      core_svc_correct_gamer_id) can no longer be called by anyone.
+-- -----------------------------------------------------------------------------
+create or replace function private.require_account_action(p_target uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  -- Lock the caller's authority and the target first; check only after the locks.
+  perform private.lock_authority();
+  perform 1 from public.core_profiles where user_id = p_target for update;
+  if not private.is_admin() then
+    perform private.fail('Only administrators can do this.', '42501');
+  end if;
+  if not private.can_act_on_account(auth.uid(), p_target) then
+    perform private.fail('This account is protected. Only the Owner can act on administrators.', '42501');
+  end if;
+end $$;
+
+create or replace function public.core_set_member_alliance(p_user_id uuid, p_alliance_id uuid,
+  p_expected_version int, p_reason text)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  perform private.lock_authority();
+  perform 1 from public.core_profiles where user_id = p_user_id for update;
+  if not private.is_admin() then perform private.fail('Only administrators can do this.', '42501'); end if;
+  -- The Owner may set any alliance; admins may set their own and members' but not other admins'.
+  if p_user_id <> auth.uid() and not private.can_act_on_account(auth.uid(), p_user_id) then
+    perform private.fail('This account is protected. Only the Owner can act on administrators.', '42501');
+  end if;
+  perform private.require_reason(p_reason);
+  perform private.set_context(p_reason);
+  if p_alliance_id is not null then
+    perform 1 from public.core_alliances a where a.id = p_alliance_id and a.active for share;
+    if not found then perform private.fail('Unknown or inactive alliance.'); end if;
+  end if;
+  update public.core_profiles set alliance_id = p_alliance_id, version = p_expected_version
+   where user_id = p_user_id and account_class = 'state_member';
+  if not found then perform private.fail('State 3915 member account not found.'); end if;
+end $$;
+
+create or replace function public.core_edit_member_details(p_user_id uuid, p_expected_version integer, p_ingame_name text, p_current_state integer, p_alliance_id uuid, p_alliance_text text)
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
+as $function$
+begin
+ -- Hardened by migration 20261218000100: lock the caller's authority and the
+ -- target first, then check; destination alliance locked while active.
+ perform private.lock_authority();
+ perform 1 from public.core_profiles where user_id = p_user_id for update;
+ if p_alliance_id is not null then perform 1 from public.core_alliances where id = p_alliance_id and active for share; end if;
+ if not private.is_admin() or (p_user_id is distinct from auth.uid() and not private.can_act_on_account(auth.uid(),p_user_id)) then raise exception 'Account protected' using errcode='42501'; end if;
+ if p_ingame_name is null or char_length(btrim(p_ingame_name)) not between 1 and 40 or p_current_state is null or p_current_state not between 1 and 99999 then raise exception 'Invalid name or state'; end if;
+ if p_alliance_id is not null and not exists(select 1 from public.core_alliances where id=p_alliance_id and active) then raise exception 'Unknown or inactive alliance'; end if;
+ perform private.set_context('Administrative profile correction');
+ update public.core_profiles set ingame_name=btrim(p_ingame_name),current_state=p_current_state,alliance_id=case when account_class='state_member' then p_alliance_id else alliance_id end,alliance_text=case when account_class='transfer_leader' then nullif(left(btrim(p_alliance_text),40),'') else alliance_text end,version=p_expected_version where user_id=p_user_id;
+ if not found then raise exception 'Account not found'; end if;
+end $function$;
+
+create or replace function public.svs_projected_points(p_event_id uuid, p_user_id uuid default null)
+returns table (day_number int, projected_points numeric)
+language plpgsql stable security definer set search_path = '' as $$
+declare v_user uuid := coalesce(p_user_id, auth.uid());
+begin
+  if v_user = auth.uid() then
+    if not (private.is_member() or private.is_admin()) then
+      perform private.fail('Only approved members can view projections.', '42501');
+    end if;
+  elsif not private.can_read_bag(v_user) then
+    -- Another player's bag: the Owner and that player's alliance leadership only.
+    perform private.fail('You can only view your own projected points.', '42501');
+  end if;
+  return query
+    select coalesce(r.day_number, -1), sum(b.quantity * r.points_per_unit)
+    from public.svs_bag_items b
+    join lateral (
+      select x.* from public.svs_scoring_rules x
+       where x.item_key = b.item_key and (x.event_id = p_event_id or x.event_id is null)
+       order by (x.event_id is null)   -- event-specific rule wins over the default
+       limit 1) r on true
+    where b.user_id = v_user
+    group by 1 order by 1;
+end $$;
+
+create or replace function public.svs_admin_set_bag_item(p_user_id uuid, p_item_key text, p_quantity numeric,
+  p_expected_version int, p_reason text)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not private.is_owner() then perform private.fail('Only the Owner can edit another player''s bag.', '42501'); end if;
+  perform private.require_reason(p_reason);
+  perform private.set_context(p_reason);
+  if p_expected_version is null then
+    insert into public.svs_bag_items (user_id, item_key, quantity) values (p_user_id, p_item_key, p_quantity);
+  else
+    update public.svs_bag_items set quantity = p_quantity, version = p_expected_version
+     where user_id = p_user_id and item_key = p_item_key;
+    if not found then perform private.fail('Bag item not found.'); end if;
+  end if;
+end $$;
+
+drop policy svs_bag_read on public.svs_bag_items;
+create policy svs_bag_read on public.svs_bag_items for select to authenticated
+  using (private.can_read_bag(user_id));
+
+revoke execute on function public.core_svc_authorize_gamer_id_correction(uuid, uuid, text, text) from public, anon, authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
 -- 8. RLS and grants

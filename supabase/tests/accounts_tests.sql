@@ -368,6 +368,51 @@ select test.runs($$select public.core_decide_member(test.uid('6308'), true, test
 reset role;
 select test.ok((select alliance_id = test.cal('AAA') from public.core_profiles where gamer_id = '6308'), 'IA15 Approved into the active alliance');
 
+-- R5 / R4 cannot reach another alliance's bags through any endpoint -------------------------
+set role authenticated; select test.login('1000');
+select public.core_set_alliance_role(test.uid('6305'), 'officer');
+select test.login('6201');
+insert into public.svs_bags (event_id, user_id, submitted) select test.id('svs'), auth.uid(), '{"values":{"d5_mithril":2}}'
+  where not exists (select 1 from public.svs_bags where user_id = auth.uid() and event_id = test.id('svs'));
+insert into public.svs_bag_items (user_id, item_key, quantity) select auth.uid(), 'speedup_min', 77
+  where not exists (select 1 from public.svs_bag_items where user_id = auth.uid());
+reset role;
+select test.ok(test.role('6306') = 'leader' and test.role('6305') = 'officer'
+  and (select alliance_id from public.core_profiles where gamer_id = '6201') = test.cal('BBB'), 'BX0 Fixtures: AAA R5 and R4; BBB member with a bag');
+set role authenticated; select test.login('6306');
+select test.ok(test.n($$select 1 from public.svs_bags where user_id = test.uid('6201')$$) = 0, 'BX1 R5: no other-alliance bag via svs_bags');
+select test.ok(test.n($$select 1 from public.svs_bag_items where user_id = test.uid('6201')$$) = 0, 'BX2 R5: no other-alliance bag via the older bag store');
+select test.throws($$select * from public.svs_projected_points(test.id('svs'), test.uid('6201'))$$, '%own projected points%', 'BX3 R5: no other-alliance projected points');
+select test.throws($$select * from public.alliance_overview(test.cal('BBB'), test.id('svs'))$$, '%own alliance%', 'BX4 R5: no other-alliance roster');
+select test.throws($$select * from public.alliance_stats(test.cal('BBB'), test.id('svs'))$$, '%own alliance%', 'BX5 R5: no other-alliance statistics');
+select test.throws($$select * from public.svs_bag_status(test.id('svs'))$$, '%Only administrators%', 'BX6 R5: no state-wide bag status');
+select test.throws($$select public.svs_admin_save_bag(test.id('svs'), test.uid('6201'), '{"values":{}}', 1, 'Cross-alliance attempt')$$, '%Only the Owner%', 'BX7 R5: cannot edit another alliance''s bag');
+select test.throws($$select public.svs_admin_set_bag_item(test.uid('6201'), 'speedup_min', 1, 1, 'Cross-alliance attempt')$$, '%Only the Owner%', 'BX8 R5: cannot edit the older bag store');
+select test.ok(test.n($$select 1 from public.core_audit_log where affected_user_id = test.uid('6201')$$) = 0, 'BX9 R5: no audit entries about other players');
+select test.ok(test.n($$select 1 from public.svs_battle_signups where user_id = test.uid('6201')$$) = 0, 'BX10 R5: no other-alliance battle sign-ups');
+select test.ok(test.n($$select 1 from public.core_profiles where user_id = test.uid('6201')$$) = 0, 'BX11 R5: no other-alliance profile');
+reset role;
+set role authenticated; select test.login('6305');
+select test.ok(test.n($$select 1 from public.svs_bags where user_id = test.uid('6201')$$) = 0, 'BX1 R4: no other-alliance bag via svs_bags');
+select test.ok(test.n($$select 1 from public.svs_bag_items where user_id = test.uid('6201')$$) = 0, 'BX2 R4: no other-alliance bag via the older bag store');
+select test.throws($$select * from public.svs_projected_points(test.id('svs'), test.uid('6201'))$$, '%own projected points%', 'BX3 R4: no other-alliance projected points');
+select test.throws($$select * from public.alliance_overview(test.cal('BBB'), test.id('svs'))$$, '%own alliance%', 'BX4 R4: no other-alliance roster');
+select test.throws($$select * from public.alliance_stats(test.cal('BBB'), test.id('svs'))$$, '%own alliance%', 'BX5 R4: no other-alliance statistics');
+select test.throws($$select * from public.svs_bag_status(test.id('svs'))$$, '%Only administrators%', 'BX6 R4: no state-wide bag status');
+select test.throws($$select public.svs_admin_save_bag(test.id('svs'), test.uid('6201'), '{"values":{}}', 1, 'Cross-alliance attempt')$$, '%Only the Owner%', 'BX7 R4: cannot edit another alliance''s bag');
+select test.throws($$select public.svs_admin_set_bag_item(test.uid('6201'), 'speedup_min', 1, 1, 'Cross-alliance attempt')$$, '%Only the Owner%', 'BX8 R4: cannot edit the older bag store');
+select test.ok(test.n($$select 1 from public.core_audit_log where affected_user_id = test.uid('6201')$$) = 0, 'BX9 R4: no audit entries about other players');
+select test.ok(test.n($$select 1 from public.svs_battle_signups where user_id = test.uid('6201')$$) = 0, 'BX10 R4: no other-alliance battle sign-ups');
+select test.ok(test.n($$select 1 from public.core_profiles where user_id = test.uid('6201')$$) = 0, 'BX11 R4: no other-alliance profile');
+reset role;
+set role authenticated; select test.login('6306');
+select test.ok(test.n($$select 1 from public.svs_bags where user_id = test.uid('6102')$$) = 1, 'BX12 R5 still sees own-alliance bags');
+reset role;
+select test.ok((select bool_and(pg_get_function_result(p.oid) !~* 'submitted|draft|values|quantity|points')
+                  from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                 where n.nspname = 'public' and p.proname in ('svs_published_schedule', 'svs_my_appointments', 'svs_schedule_status')),
+  'BX13 Schedule endpoints return no bag contents or points');
+
 -- Gamer ID correction (Edge Function path, service role) --------------------------------
 create table test.g as select test.uid('6103') as id;
 create function test.g6103() returns uuid language sql stable security definer as $$ select id from test.g $$;
@@ -425,3 +470,6 @@ select test.ok(private.owner_resolve_login_mismatch(test.g6103(), 'Recovery afte
 select test.ok((select count(*) from private.login_mismatch_report()) = 0, 'G29 No mismatches remain');
 select test.ok((select count(*) from public.core_audit_log where field = 'gamer_id' and reason = 'Owner login recovery: Recovery after interrupted correction') = 1, 'G30 Recovery audited');
 select test.throws($$select private.owner_resolve_login_mismatch(test.g6103(), 'Recovery after interrupted correction')$$, '%already match%', 'G31 Recovery refuses accounts that already match');
+set role service_role;
+select test.throws($$select public.core_svc_authorize_gamer_id_correction(test.uid('2001'), test.g6103(), '6190', 'Old function attempt')$$, '%permission denied%', 'G32 The superseded Gamer ID function cannot be called by anyone');
+reset role;

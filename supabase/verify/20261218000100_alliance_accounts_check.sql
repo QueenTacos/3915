@@ -67,6 +67,15 @@ select check_name, case when ok then 'OK' else 'FAIL' end as result, detail from
     pg_get_functiondef('public.core_manage_member(uuid,integer,jsonb)'::regprocedure) like '%lock_authority%'
     and pg_get_functiondef('public.core_set_alliance_role(uuid,text)'::regprocedure) like '%lock_authority%'
     and pg_get_functiondef('public.core_decide_member(uuid,boolean,integer,uuid,text)'::regprocedure) like '%lock_authority%', ''
+  union all select 24, 'Owner login, password and account state unchanged',
+    (select value from private.install_baseline_20261218 where item = 'Owner login, password and account state')
+      = (select value from private.install_fingerprint_20261218() where item = 'Owner login, password and account state'), ''
+  union all select 25, 'Older admin paths locked and re-checked; older bag store private; old Gamer ID function retired',
+    pg_get_functiondef('private.require_account_action(uuid)'::regprocedure) like '%lock_authority%'
+    and pg_get_functiondef('public.core_set_member_alliance(uuid,uuid,integer,text)'::regprocedure) like '%lock_authority%'
+    and pg_get_functiondef('public.core_edit_member_details(uuid,integer,text,integer,uuid,text)'::regprocedure) like '%lock_authority%'
+    and exists(select 1 from pg_policies where tablename = 'svs_bag_items' and policyname = 'svs_bag_read' and qual like '%can_read_bag%')
+    and not has_function_privilege('service_role', 'public.core_svc_authorize_gamer_id_correction(uuid,uuid,text,text)', 'execute'), ''
   union all select 12, 'Registration requires an alliance',
     pg_get_functiondef('private.handle_new_auth_user()'::regprocedure) like '%Choose your alliance%', ''
   union all select 13, 'Bag points formula (Mithril + 2 Charm Guides = 144,140)',
@@ -77,13 +86,12 @@ select check_name, case when ok then 'OK' else 'FAIL' end as result, detail from
   union all select 15, 'Registration AND Transfer submissions still closed',
     not (select registration_open from public.core_site_settings)
     and not exists (select 1 from public.transfer_settings where accepting_applications), ''
-  union all select 16, 'All data identical to the pre-install baseline (Transfer, SVS, accounts, logins)',
+  union all select 16, 'All data identical to the pre-install baseline (Transfer, SVS, accounts, Auth users and identities, audit history)',
     not exists (select 1 from private.install_baseline_20261218 b
                  full join private.install_fingerprint_20261218() f using (item)
-                 where b.item <> 'audit entries (at least)' and b.value is distinct from f.value)
-    and (select count(*) from public.core_audit_log) >= (select value::bigint from private.install_baseline_20261218 where item = 'audit entries (at least)'),
+                 where b.value is distinct from f.value),
     coalesce((select string_agg(coalesce(b.item, f.item), ', ') from private.install_baseline_20261218 b
                full join private.install_fingerprint_20261218() f using (item)
-              where coalesce(b.item, f.item) <> 'audit entries (at least)' and b.value is distinct from f.value), 'no differences')
+              where b.value is distinct from f.value), 'no differences')
       || ' · ' || (select count(*)::text from private.install_baseline_20261218) || ' items compared'
 ) t order by n;

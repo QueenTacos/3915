@@ -98,5 +98,17 @@ check "'$R' = 'refused' and (select account_status = 'pending' from public.core_
   "K8 Alliance deactivated during an R5 approval: refused, nobody approved into an inactive alliance" "$R after ${W} ms"
 $P -c "$(as_user 1000) update public.core_alliances set active = true, version = test.alver('AAA') where tag = 'AAA';" >/dev/null
 
+# K9-K11 Older administrative paths: administrator suspended mid-action
+for case in \
+  "k9|select public.core_set_account_status(test.uid('6301'), 'suspended', test.pver('6301'), 'Concurrency test action');|(select account_status = 'active' from public.core_profiles where gamer_id = '6301')|K9 Admin suspended during an account-status change: waits, then refused" \
+  "k10|select public.core_set_member_alliance(test.uid('6301'), test.cal('BBB'), test.pver('6301'), 'Concurrency test action');|(select alliance_id = test.cal('AAA') from public.core_profiles where gamer_id = '6301')|K10 Admin suspended during an alliance change: waits, then refused" \
+  "k11|select public.core_edit_member_details(test.uid('6301'), test.pver('6301'), 'Renamed', 3915, test.cal('BBB'), null);|(select ingame_name <> 'Renamed' from public.core_profiles where gamer_id = '6301')|K11 Admin suspended during a member-details edit: waits, then refused"; do
+  IFS='|' read -r name sql cond label <<<"$case"
+  hold 1000 "select public.core_suspend_admin(test.uid('2001'), 'Concurrency test suspension');"
+  race $name 2001 "$sql"
+  check "'$R' = 'refused' and $W >= 900 and $cond" "$label" "$R after ${W} ms"
+  $P -c "$(as_user 1000) select public.core_reinstate_admin(test.uid('2001'), 'Concurrency test finished');" >/dev/null
+done
+
 $P -c "select count(*) filter (where passed) || ' passed, ' || count(*) filter (where not passed) || ' failed (all tests)' from test.results"
 $P -c "select 'FAIL ' || name || ' | ' || coalesce(detail, '') from test.results where not passed"
