@@ -100,6 +100,8 @@ export function Members() {
   const [sort, setSort] = useState<{ key: string; asc: boolean }>({ key: "registered", asc: false });
   const [q, setQ] = useState(""); const [err, setErr] = useState(""); const [temp, setTemp] = useState("");
   const [approve, setApprove] = useState<{ p: P; alliance: string } | null>(null);
+  const [edit, setEdit] = useState<P | null>(null);
+  const [editErr, setEditErr] = useState("");
   const reason = useReason();
   const load = useCallback(async () => {
     const r = await supabase.from("core_profiles").select("*").order("created_at", { ascending: false }); setRows((r.data as P[]) ?? []);
@@ -130,6 +132,7 @@ export function Members() {
             <td>{p.account_class === "state_member" ? (tag(p.alliance_id) || <span className="muted">requested {tag(p.requested_alliance_id) || "—"}</span>) : p.alliance_text}</td>
             <td>{utc(p.created_at)}</td>
             <td className="row">
+              <button className="secondary" onClick={() => { setEditErr(""); setEdit({...p}); }}>Edit</button>
               {p.account_status === "pending" && <>
                 <button onClick={() => setApprove({ p, alliance: p.requested_alliance_id ?? "" })}>Approve</button>
                 <button className="danger" onClick={() => reason.ask(`Deny ${p.ingame_name}`, (r) => run("core_decide_member", { p_user_id: p.user_id, p_approve: false, p_expected_version: p.version, p_reason: r }))}>Deny</button></>}
@@ -143,6 +146,14 @@ export function Members() {
             </td>
           </tr>))}
       </tbody></table>
+      {edit && <Modal title={`Edit member — ${edit.ingame_name}`} onClose={() => setEdit(null)}>
+        <label>In-game name<input maxLength={40} value={edit.ingame_name} onChange={e => setEdit({...edit,ingame_name:e.target.value})}/></label>
+        <label>Gamer ID<input value={edit.gamer_id} disabled /></label>
+        <label>Current state<input type="number" min={1} max={99999} value={edit.current_state ?? ""} onChange={e => setEdit({...edit,current_state:e.target.value ? Number(e.target.value) : null})}/></label>
+        {edit.account_class === "state_member" ? <label>Alliance<select value={edit.alliance_id ?? ""} onChange={e => setEdit({...edit,alliance_id:e.target.value || null})}><option value="">None</option>{al.map(a => <option key={a.id} value={a.id}>[{a.tag}] {a.name}</option>)}</select></label> : <label>Alliance tag<input value={edit.alliance_text ?? ""} onChange={e => setEdit({...edit,alliance_text:e.target.value})}/></label>}
+        <ErrorLine e={editErr}/>
+        <button onClick={async () => { try { setEditErr(""); await rpc("core_edit_member_details",{p_user_id:edit.user_id,p_expected_version:edit.version,p_ingame_name:edit.ingame_name,p_current_state:edit.current_state,p_alliance_id:edit.alliance_id,p_alliance_text:edit.alliance_text}); setEdit(null); await load(); } catch(e) {setEditErr(errText(e));} }}>Save changes</button>
+      </Modal>}
       {approve && <Modal title={`Approve ${approve.p.ingame_name}`} onClose={() => setApprove(null)}>
         <label>Verified alliance<select value={approve.alliance} onChange={(e) => setApprove({ ...approve, alliance: e.target.value })}>
           <option value="">None yet</option>{al.map((a) => <option key={a.id} value={a.id}>[{a.tag}] {a.name}</option>)}</select></label>
