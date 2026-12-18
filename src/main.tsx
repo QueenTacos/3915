@@ -10,6 +10,7 @@ import { GroupPage } from "./pages/leader/Group";
 import { AdminHome, Overview, Members, StateAlliances, Content, AuditHistory } from "./pages/admin/Admin";
 import { Roster, Groups, Capacity, Invitations, Cycles } from "./pages/admin/AdminTransfer";
 import { AdminSvs } from "./pages/admin/AdminSvs";
+import { AllianceDashboard } from "./pages/alliance/Alliance";
 import { OwnerPage } from "./pages/owner/Owner";
 
 const admin = (el: React.ReactNode) => <Guard need="admin">{el}</Guard>;
@@ -27,6 +28,7 @@ createRoot(document.getElementById("root")!).render(
           <Route path="/account" element={<Guard need="signedIn"><Account /></Guard>} />
           <Route path="/svs" element={<Guard need="member"><MemberSvs /></Guard>} />
           <Route path="/group" element={<Guard need="leader"><GroupPage /></Guard>} />
+          <Route path="/alliance" element={<Guard need="member"><AllianceDashboard /></Guard>} />
           <Route path="/admin" element={admin(<AdminHome />)} />
           <Route path="/admin/transfer" element={admin(<Overview />)} />
           <Route path="/admin/state-settings" element={admin(<AdminSvs section="settings" />)} />

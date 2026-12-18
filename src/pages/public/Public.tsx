@@ -202,17 +202,22 @@ export function Register() {
   const [params] = useSearchParams();
   const [cfg, setCfg] = useState<PublicConfig | null>(null);
   const [kind, setKind] = useState(params.get("kind") === "leader" ? "leader" : "member");
-  const [f, setF] = useState({ gid: "", name: "", state: "3915", alliance: "", allianceText: "", pw: "", pw2: "" });
+  const [f, setF] = useState({ gid: "", name: "", state: "3915", alliance: "", allianceText: "", rank: "", farm: "", pw: "", pw2: "" });
   const [err, setErr] = useState(""); const [ok, setOk] = useState(false);
   useEffect(() => { getPublicConfig().then(setCfg).catch((e) => setErr(errText(e))); }, []);
   const go = async () => {
     setErr("");
     if (!/^[0-9]{1,20}$/.test(f.gid)) return setErr("Gamer ID must be digits only.");
+    if (!f.name.trim()) return setErr("Enter your in-game name.");
+    if (kind === "member" && !f.alliance) return setErr("Choose your alliance.");
+    if (kind === "member" && !f.rank) return setErr("Choose your in-game rank.");
+    if (kind === "member" && !f.farm) return setErr("Choose whether this is a farm account.");
     if (f.pw.length < 10) return setErr("Password must be at least 10 characters.");
     if (f.pw !== f.pw2) return setErr("Passwords do not match.");
     const { error } = await supabase.auth.signUp({ email: loginEmail(f.gid, cfg!.login_domain!), password: f.pw, options: { data: {
       gamer_id: f.gid, signup_kind: kind, ingame_name: f.name.trim(), current_state: Number(f.state),
-      alliance_id: kind === "member" && f.alliance ? f.alliance : undefined, alliance_text: kind === "leader" ? f.allianceText : undefined } } });
+      alliance_id: kind === "member" && f.alliance ? f.alliance : undefined, alliance_text: kind === "leader" ? f.allianceText : undefined,
+      game_rank: kind === "member" ? f.rank : undefined, farm_account: kind === "member" ? f.farm : undefined } } });
     if (error) setErr(error.message.includes("closed") || error.message.includes("disabled") ? "Registration is currently closed." : error.message);
     else setOk(true);
   };
@@ -229,8 +234,14 @@ export function Register() {
       <label>In-Game Name<input value={f.name} maxLength={40} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
       <label>Current State<input inputMode="numeric" value={f.state} onChange={(e) => setF({ ...f, state: e.target.value })} /></label>
       {kind === "member" ? (
-        <label>Alliance (verified by an administrator)<select value={f.alliance} onChange={(e) => setF({ ...f, alliance: e.target.value })}>
-          <option value="" />{cfg.alliances.map((a) => <option key={a.id} value={a.id}>[{a.tag}] {a.name}</option>)}</select></label>
+        <>
+        <label>Alliance tag (verified by an administrator)<select value={f.alliance} onChange={(e) => setF({ ...f, alliance: e.target.value })}>
+          <option value="">Choose your alliance…</option>{cfg.alliances.map((a) => <option key={a.id} value={a.id}>[{a.tag}] {a.name}</option>)}</select></label>
+        <label>Rank<select value={f.rank} onChange={(e) => setF({ ...f, rank: e.target.value })}>
+          <option value="">Choose your rank…</option>{["R5", "R4", "R3", "R2", "R1"].map((r) => <option key={r}>{r}</option>)}</select></label>
+        <label>Farm account<select value={f.farm} onChange={(e) => setF({ ...f, farm: e.target.value })}>
+          <option value="">Choose…</option><option value="false">No</option><option value="true">Yes</option></select></label>
+        </>
       ) : (
         <label>Your current alliance tag<input value={f.allianceText} maxLength={40} onChange={(e) => setF({ ...f, allianceText: e.target.value })} /></label>
       )}
@@ -267,6 +278,12 @@ export function Account() {
         <div className="muted">Gamer ID {profile.gamer_id} · {profile.account_class === "state_member" ? "State 3915 member" : "Transfer group leader"} · {profile.account_status}</div>
         <label>In-Game Name<input value={name} onChange={(e) => setName(e.target.value)} /></label>
         <button onClick={saveName} style={{ marginTop: 6 }}>Save name</button>
+        {profile.account_class === "state_member" && <>
+          <p className="muted">Rank: {profile.game_rank ?? "—"} (managed by your alliance leadership)</p>
+          <label className="row"><input type="checkbox" checked={profile.farm_account} onChange={async (e) => {
+            setErr(""); setMsg("");
+            const { error } = await supabase.from("core_profiles").update({ farm_account: e.target.checked, version: profile.version }).eq("user_id", profile.user_id);
+            if (error) setErr(error.message); else { await refresh(); setMsg("Saved."); } }} /> This is a farm account</label></>}
         <p className="muted">Alliance and state are verified by administrators.</p>
       </div>
       <div className="card">

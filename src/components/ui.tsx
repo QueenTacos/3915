@@ -14,6 +14,7 @@ export function Layout({ children, wide }: { children: ReactNode; wide?: boolean
   const { session, profile, isAdmin, isOwner, isMember, isLeader } = useAuth();
   const links: [string, string, string][] = [["/", "◆", "Home"], ["/svs/schedule", "▶", "SVS"], ["/transfer", "⇄", "Transfer"]];
   if (isMember) links.push(["/svs", "◈", "My SVS"]);
+  if (isMember) links.push(["/alliance", "⛨", "Alliance"]);
   if (isLeader) links.push(["/group", "⚑", "Group"]);
   if (isAdmin) links.push(["/admin", "⚙", "Admin"]);
   if (isOwner) links.push(["/owner", "♛", "Owner"]);

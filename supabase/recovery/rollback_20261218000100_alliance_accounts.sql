@@ -1,0 +1,107 @@
+-- State 3915: ROLLBACK for 20261218000100_alliance_accounts.sql.
+-- Run only if the post-install check fails or the release must be undone.
+-- Removes alliance roles, game rank and farm status (that data is lost);
+-- restores the previous registration function and SVS bag read policy.
+-- Keeps core_edit_member_details (it existed before this migration).
+begin;
+set local lock_timeout = '10s';
+drop trigger if exists core_profiles_role_autorevoke on public.core_profiles;
+drop function if exists public.alliance_overview(uuid, uuid);
+drop function if exists public.core_manage_member(uuid, int, jsonb);
+drop function if exists public.core_set_alliance_role(uuid, text);
+drop function if exists private.alliance_role_autorevoke();
+drop policy if exists svs_bags_read on public.svs_bags;
+create policy svs_bags_read on public.svs_bags for select to authenticated
+  using ((user_id = auth.uid() and private.is_member()) or private.is_admin());
+drop function if exists private.member_manage_level(uuid);
+drop function if exists private.can_view_member_bag(uuid);
+drop function if exists private.manages_alliance(uuid);
+drop function if exists private.my_alliance_role();
+drop table if exists public.core_alliance_roles;
+create or replace function private.handle_new_auth_user()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  m        jsonb := coalesce(new.raw_user_meta_data, '{}'::jsonb);
+  v_set    public.core_site_settings%rowtype;
+  v_gid    text;
+  v_kind   text;
+  v_name   text;
+  v_state  int;
+  v_all    uuid;
+  v_alltxt text;
+begin
+  select * into v_set from public.core_site_settings;
+
+  -- A login without registration details is only accepted while no Owner
+  -- exists (the Owner's own login, created in the Supabase dashboard).
+  -- Afterwards every account must come through the registration page.
+  if not (m ? 'gamer_id') then
+    if exists (select 1 from public.core_owner) then
+      perform private.fail('Accounts must be created through the State 3915 registration page.');
+    end if;
+    return new;
+  end if;
+
+  if not v_set.registration_open or v_set.login_domain is null
+     or not exists (select 1 from public.core_owner) then
+    perform private.fail('Registration is currently closed.');
+  end if;
+
+  v_gid  := btrim(m ->> 'gamer_id');
+  v_kind := m ->> 'signup_kind';
+  v_name := btrim(m ->> 'ingame_name');
+
+  if v_gid !~ '^[0-9]{1,20}$' then
+    perform private.fail('Gamer ID must be digits only.');
+  end if;
+  if lower(new.email) <> v_gid || '@' || v_set.login_domain then
+    perform private.fail('Login does not match the Gamer ID.');
+  end if;
+  if v_kind not in ('member', 'leader') or v_kind is null then
+    perform private.fail('Choose State 3915 member or transfer group leader.');
+  end if;
+  if v_name is null or char_length(v_name) not between 1 and 40 then
+    perform private.fail('In-game name must be 1 to 40 characters.');
+  end if;
+  begin
+    v_state := (m ->> 'current_state')::int;
+  exception when others then
+    perform private.fail('Current state must be a number.');
+  end;
+  if v_state is null or v_state not between 1 and 99999 then
+    perform private.fail('Current state must be a number.');
+  end if;
+
+  if v_kind = 'member' then
+    if nullif(m ->> 'alliance_id', '') is not null then
+      begin
+        v_all := (m ->> 'alliance_id')::uuid;
+      exception when others then
+        perform private.fail('Unknown alliance.');
+      end;
+      if not exists (select 1 from public.core_alliances a where a.id = v_all and a.active) then
+        perform private.fail('Unknown alliance.');
+      end if;
+    end if;
+  else
+    v_alltxt := nullif(left(btrim(m ->> 'alliance_text'), 40), '');
+  end if;
+
+  if exists (select 1 from public.core_profiles p where p.gamer_id = v_gid) then
+    perform private.fail('This Gamer ID is already registered.');
+  end if;
+
+  -- Members start pending (no private features until approved). Leaders are
+  -- active accounts with no member features; their group access is approved
+  -- separately. The chosen alliance is only a request until an admin verifies it.
+  insert into public.core_profiles (user_id, gamer_id, ingame_name, current_state, requested_alliance_id,
+    alliance_text, account_class, account_status)
+  values (new.id, v_gid, v_name, v_state, v_all, v_alltxt,
+    case v_kind when 'member' then 'state_member' else 'transfer_leader' end::public.core_account_class,
+    case v_kind when 'member' then 'pending'      else 'active'          end::public.core_account_status);
+
+  return new;
+end $$;
+revoke update (farm_account) on public.core_profiles from authenticated;
+alter table public.core_profiles drop column if exists game_rank, drop column if exists farm_account;
+commit;

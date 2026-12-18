@@ -52,7 +52,8 @@ create function test.signup(p_gamer text, p_kind text, p_name text, p_state int 
 language sql security definer as $$
   insert into auth.users (email, raw_user_meta_data)
   values (p_gamer || '@login.state3915-test.gg',
-          jsonb_build_object('gamer_id', p_gamer, 'signup_kind', p_kind, 'ingame_name', p_name, 'current_state', p_state));
+          jsonb_build_object('gamer_id', p_gamer, 'signup_kind', p_kind, 'ingame_name', p_name, 'current_state', p_state)
+          || case when p_kind = 'member' then '{"game_rank": "R1", "farm_account": "false"}'::jsonb else '{}'::jsonb end);
 $$;
 
 create function test.ver(p_app uuid) returns int language sql security definer as $$
@@ -151,7 +152,7 @@ select test.throws($$insert into auth.users (email, raw_user_meta_data) values (
 select test.throws($$select test.signup('2001', 'member', 'Dupe')$$, '%', 'ACC5 Duplicate Gamer ID refused');
 select test.throws($$select test.signup('1000', 'member', 'FakeTacos')$$, '%', 'OWN13 Owner''s Gamer ID cannot be registered again');
 insert into auth.users (email, raw_user_meta_data) values ('7779@login.state3915-test.gg',
-  jsonb_build_object('gamer_id','7779','signup_kind','member','ingame_name','X','current_state',1,'account_status','active','is_owner',true,'alliance_id',test.cal('AAA')));
+  jsonb_build_object('gamer_id','7779','signup_kind','member','ingame_name','X','current_state',1,'account_status','active','is_owner',true,'alliance_id',test.cal('AAA'),'game_rank','R1','farm_account','false'));
 select test.ok((select account_status::text || '/' || coalesce(alliance_id::text, 'none') from public.core_profiles where gamer_id = '7779') = 'pending/none',
   'ACC6 Extra sign-up metadata (status, owner, alliance) is ignored; chosen alliance is only a request');
 

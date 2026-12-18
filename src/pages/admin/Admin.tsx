@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { supabase, rpc, errText, FUNCTIONS_URL } from "../../lib/supabase";
 import { Layout, ErrorLine, Stats, useReason, utc, Modal } from "../../components/ui";
+import { useAuth } from "../../lib/auth";
 
 // Admin dashboards: landing page cards + per-dashboard navigation (no scrolling tab bar).
 export const DASHBOARDS: { key: string; title: string; desc: string; accent: string; links: [string, string][] }[] = [
@@ -13,10 +14,12 @@ export const DASHBOARDS: { key: string; title: string; desc: string; accent: str
   { key: "transfer", title: "Transfer Dashboard", desc: "Applications, groups, capacity, invitations and cycles.", accent: "#22d3ee",
     links: [["/admin/transfer", "Overview"], ["/admin/roster", "Master Roster"], ["/admin/groups", "Groups"], ["/admin/capacity", "Alliance Capacity"],
       ["/admin/invitations", "Invitations"], ["/admin/cycles", "Cycles & Settings"]] },
+  { key: "alliance", title: "Alliance Dashboard", desc: "Alliance rosters, ranks, R4 administrators and SVS bag submission status.", accent: "#3ecf8e",
+    links: [["/alliance", "Alliance Dashboard"]] },
   { key: "site", title: "Website Management", desc: "Public pages, announcements and the audit history.", accent: "#ffb020",
     links: [["/admin/content", "Public Content"], ["/admin/audit", "Audit History"]] },
 ];
-const COMING_SOON = [{ title: "NAP Dashboard", desc: "NAP rules, NAP alliances, Fortress & Stronghold." }, { title: "Alliance Dashboard", desc: "Members, event times, participation." }];
+const COMING_SOON = [{ title: "NAP Dashboard", desc: "NAP rules, NAP alliances, Fortress & Stronghold." }];
 
 export function AdminShell({ children, wide }: { children: ReactNode; wide?: boolean }) {
   const { pathname } = useLocation();
@@ -93,7 +96,8 @@ export function Overview() {
 }
 
 type P = { user_id: string; gamer_id: string; ingame_name: string; current_state: number | null; alliance_id: string | null;
-  requested_alliance_id: string | null; alliance_text: string | null; account_class: string; account_status: string; version: number; created_at: string };
+  requested_alliance_id: string | null; alliance_text: string | null; account_class: string; account_status: string; version: number; created_at: string;
+  game_rank: string | null; farm_account: boolean };
 
 export function Members() {
   const [rows, setRows] = useState<P[]>([]); const [al, setAl] = useState<{ id: string; tag: string; name: string }[]>([]);
@@ -102,10 +106,13 @@ export function Members() {
   const [approve, setApprove] = useState<{ p: P; alliance: string } | null>(null);
   const [edit, setEdit] = useState<P | null>(null);
   const [editErr, setEditErr] = useState("");
+  const [roles, setRoles] = useState<Record<string, string>>({}); const [newGid, setNewGid] = useState("");
+  const { isOwner } = useAuth();
   const reason = useReason();
   const load = useCallback(async () => {
     const r = await supabase.from("core_profiles").select("*").order("created_at", { ascending: false }); setRows((r.data as P[]) ?? []);
     const a = await supabase.from("core_alliances").select("id,tag,name").order("tag"); setAl(a.data ?? []);
+    const ro = await supabase.from("core_alliance_roles").select("user_id,role"); setRoles(Object.fromEntries((ro.data ?? []).map((x) => [x.user_id, x.role])));
   }, []);
   useEffect(() => { load(); }, [load]);
   const tag = (id: string | null) => al.find((a) => a.id === id)?.tag ?? "";
@@ -117,7 +124,7 @@ export function Members() {
       body: JSON.stringify({ targetUserId: p.user_id }) });
     const b = await res.json(); if (!res.ok) setErr(b.error); else setTemp(`${p.ingame_name}: ${b.temporaryPassword}`);
   };
-  const sortValue = (p: P, key: string) => ({name:p.ingame_name, gamer:p.gamer_id, type:p.account_class, status:p.account_status, alliance:tag(p.alliance_id || p.requested_alliance_id) || p.alliance_text || "", registered:p.created_at} as Record<string,string>)[key] || "";
+  const sortValue = (p: P, key: string) => ({rank:p.game_rank ?? "", farm:p.farm_account ? "yes" : "no", priv:roles[p.user_id] ?? "", name:p.ingame_name, gamer:p.gamer_id, type:p.account_class, status:p.account_status, alliance:tag(p.alliance_id || p.requested_alliance_id) || p.alliance_text || "", registered:p.created_at} as Record<string,string>)[key] || "";
   const shown = rows.filter((r) => !q || r.gamer_id.includes(q) || r.ingame_name.toLowerCase().includes(q.toLowerCase())).sort((a,b) => sortValue(a,sort.key).localeCompare(sortValue(b,sort.key), undefined, {numeric:true}) * (sort.asc ? 1 : -1));
   const heading = (key:string,label:string) => <th aria-sort={sort.key === key ? (sort.asc ? "ascending" : "descending") : "none"}><button className="secondary" onClick={() => setSort({key,asc:sort.key === key ? !sort.asc : true})}>{label}{sort.key === key ? (sort.asc ? " ↑" : " ↓") : " ↕"}</button></th>;
   return (
@@ -125,14 +132,16 @@ export function Members() {
       <h1>Members and accounts</h1>
       <div className="toolbar"><input placeholder="Search Gamer ID or name" value={q} onChange={(e) => setQ(e.target.value)} /></div>
       <ErrorLine e={err} />{temp && <p className="ok">Temporary password (share privately, shown once): <b>{temp}</b></p>}
-      <table className="simple"><thead><tr>{heading("name","Name")}{heading("gamer","Gamer ID")}{heading("type","Type")}{heading("status","Status")}{heading("alliance","Alliance")}{heading("registered","Registered")}<th>Actions</th></tr></thead><tbody>
+      <table className="simple"><thead><tr>{heading("name","Name")}{heading("gamer","Gamer ID")}{heading("type","Type")}{heading("status","Status")}{heading("alliance","Alliance")}{heading("rank","Rank")}{heading("farm","Farm")}{heading("priv","Privilege")}{heading("registered","Registered")}<th>Actions</th></tr></thead><tbody>
         {shown.map((p) => (
           <tr key={p.user_id}>
             <td>{p.ingame_name}</td><td>{p.gamer_id}</td><td>{p.account_class === "state_member" ? "Member" : "Leader"}</td><td>{p.account_status}</td>
             <td>{p.account_class === "state_member" ? (tag(p.alliance_id) || <span className="muted">requested {tag(p.requested_alliance_id) || "—"}</span>) : p.alliance_text}</td>
+            <td>{p.game_rank ?? "—"}</td><td>{p.account_class === "state_member" ? (p.farm_account ? "Yes" : "No") : "—"}</td>
+            <td>{roles[p.user_id] === "leader" ? <span className="badge b-yes">R5 LEADER</span> : roles[p.user_id] === "officer" ? <span className="badge b-status">R4 ADMIN</span> : "—"}</td>
             <td>{utc(p.created_at)}</td>
             <td className="row">
-              <button className="secondary" onClick={() => { setEditErr(""); setEdit({...p}); }}>Edit</button>
+              <button className="secondary" onClick={() => { setEditErr(""); setNewGid(p.gamer_id); setEdit({...p}); }}>Edit</button>
               {p.account_status === "pending" && <>
                 <button onClick={() => setApprove({ p, alliance: p.requested_alliance_id ?? "" })}>Approve</button>
                 <button className="danger" onClick={() => reason.ask(`Deny ${p.ingame_name}`, (r) => run("core_decide_member", { p_user_id: p.user_id, p_approve: false, p_expected_version: p.version, p_reason: r }))}>Deny</button></>}
@@ -146,14 +155,49 @@ export function Members() {
             </td>
           </tr>))}
       </tbody></table>
-      {edit && <Modal title={`Edit member — ${edit.ingame_name}`} onClose={() => setEdit(null)}>
-        <label>In-game name<input maxLength={40} value={edit.ingame_name} onChange={e => setEdit({...edit,ingame_name:e.target.value})}/></label>
-        <label>Gamer ID<input value={edit.gamer_id} disabled /></label>
-        <label>Current state<input type="number" min={1} max={99999} value={edit.current_state ?? ""} onChange={e => setEdit({...edit,current_state:e.target.value ? Number(e.target.value) : null})}/></label>
-        {edit.account_class === "state_member" ? <label>Alliance<select value={edit.alliance_id ?? ""} onChange={e => setEdit({...edit,alliance_id:e.target.value || null})}><option value="">None</option>{al.map(a => <option key={a.id} value={a.id}>[{a.tag}] {a.name}</option>)}</select></label> : <label>Alliance tag<input value={edit.alliance_text ?? ""} onChange={e => setEdit({...edit,alliance_text:e.target.value})}/></label>}
-        <ErrorLine e={editErr}/>
-        <button onClick={async () => { try { setEditErr(""); await rpc("core_edit_member_details",{p_user_id:edit.user_id,p_expected_version:edit.version,p_ingame_name:edit.ingame_name,p_current_state:edit.current_state,p_alliance_id:edit.alliance_id,p_alliance_text:edit.alliance_text}); setEdit(null); await load(); } catch(e) {setEditErr(errText(e));} }}>Save changes</button>
-      </Modal>}
+      {edit && (() => { const orig = rows.find((x) => x.user_id === edit.user_id)!; const member = edit.account_class === "state_member"; const role = roles[edit.user_id];
+        const changes: Record<string, unknown> = {};
+        if (edit.ingame_name !== orig.ingame_name) changes.ingame_name = edit.ingame_name;
+        if (edit.current_state !== orig.current_state) changes.current_state = edit.current_state;
+        if (member && edit.alliance_id !== orig.alliance_id) changes.alliance_id = edit.alliance_id;
+        if (!member && edit.alliance_text !== orig.alliance_text) changes.alliance_text = edit.alliance_text ?? "";
+        if (member && edit.game_rank !== orig.game_rank) changes.game_rank = edit.game_rank;
+        if (member && edit.farm_account !== orig.farm_account) changes.farm_account = edit.farm_account;
+        const setRole = async (r: string | null) => { try { setEditErr(""); await rpc("core_set_alliance_role", { p_user_id: edit.user_id, p_role: r }); await load(); } catch (e) { setEditErr(errText(e)); } };
+        const correctGid = () => reason.ask(`Correct Gamer ID ${orig.gamer_id} → ${newGid} (also changes the login)`, async (r) => {
+          const { data: ss } = await supabase.auth.getSession();
+          const res = await fetch(`${FUNCTIONS_URL}/admin-correct-gamer-id`, { method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${ss.session?.access_token}`, apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY },
+            body: JSON.stringify({ targetUserId: edit.user_id, newGamerId: newGid.trim(), reason: r }) });
+          const body = await res.json().catch(() => ({})); if (!res.ok) throw new Error(body.error ?? "Gamer ID could not be corrected");
+          setEdit(null); await load(); });
+        return <Modal title={`Edit member — ${orig.ingame_name}`} onClose={() => setEdit(null)}>
+          <label>In-game name<input maxLength={40} value={edit.ingame_name} onChange={e => setEdit({...edit,ingame_name:e.target.value})}/></label>
+          <label>Current state<input type="number" min={1} max={99999} value={edit.current_state ?? ""} onChange={e => setEdit({...edit,current_state:e.target.value ? Number(e.target.value) : null})}/></label>
+          {member ? <>
+            <label>Alliance<select value={edit.alliance_id ?? ""} onChange={e => setEdit({...edit,alliance_id:e.target.value || null})}><option value="">None</option>{al.map(a => <option key={a.id} value={a.id}>[{a.tag}] {a.name}</option>)}</select></label>
+            <label>Rank<select value={edit.game_rank ?? ""} onChange={e => setEdit({...edit,game_rank:e.target.value || null})}><option value="">—</option>{["R5","R4","R3","R2","R1"].map(r => <option key={r}>{r}</option>)}</select></label>
+            <label className="row"><input type="checkbox" checked={edit.farm_account} onChange={e => setEdit({...edit,farm_account:e.target.checked})}/> Farm account</label>
+          </> : <label>Alliance tag<input value={edit.alliance_text ?? ""} onChange={e => setEdit({...edit,alliance_text:e.target.value})}/></label>}
+          <p className="muted">Routine changes are recorded in the audit history automatically. Changing alliance or lowering the rank removes alliance privileges that no longer apply.</p>
+          <ErrorLine e={editErr}/>
+          <button disabled={Object.keys(changes).length === 0} onClick={async () => { try { setEditErr(""); await rpc("core_manage_member",{p_user_id:edit.user_id,p_expected_version:orig.version,p_changes:changes}); setEdit(null); await load(); } catch(e) {setEditErr(errText(e));} }}>Save changes</button>
+          {member && orig.account_status === "active" && <div className="card" style={{ marginTop: 12 }}>
+            <h2>Alliance privileges</h2>
+            <p className="muted">Current: {role === "leader" ? "Verified R5 leader" : role === "officer" ? "Authorized R4 administrator" : "None"} · in-game rank {orig.game_rank ?? "—"}. A rank alone never grants privileges.</p>
+            <div className="row">
+              {isOwner && role !== "leader" && orig.game_rank === "R5" && orig.alliance_id && <button onClick={() => setRole("leader")}>Verify as R5 leader</button>}
+              {isOwner && role !== "officer" && orig.game_rank === "R4" && orig.alliance_id && <button onClick={() => setRole("officer")}>Authorize as R4 admin</button>}
+              {isOwner && role && <button className="danger" onClick={() => setRole(null)}>Revoke privilege</button>}
+              {!isOwner && <span className="muted">Only the Owner (or the alliance's verified R5, for R4s) can change privileges.</span>}
+            </div></div>}
+          <div className="card" style={{ marginTop: 12 }}>
+            <h2>Gamer ID correction</h2>
+            <p className="muted">Changes the player's login too. Requires a reason.</p>
+            <div className="row"><input inputMode="numeric" value={newGid} onChange={e => setNewGid(e.target.value)} />
+              <button className="secondary" disabled={!/^[0-9]{1,20}$/.test(newGid.trim()) || newGid.trim() === orig.gamer_id} onClick={correctGid}>Correct Gamer ID</button></div>
+          </div>
+        </Modal>; })()}
       {approve && <Modal title={`Approve ${approve.p.ingame_name}`} onClose={() => setApprove(null)}>
         <label>Verified alliance<select value={approve.alliance} onChange={(e) => setApprove({ ...approve, alliance: e.target.value })}>
           <option value="">None yet</option>{al.map((a) => <option key={a.id} value={a.id}>[{a.tag}] {a.name}</option>)}</select></label>
