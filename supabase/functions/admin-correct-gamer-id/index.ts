@@ -9,9 +9,10 @@
 //  1. Authorized read of the account; refuse if login and Gamer ID already differ.
 //  2. core_svc_correct_gamer_id: compare-and-swap on the old Gamer ID, records an
 //     open correction (one per account; concurrent requests get a conflict).
-//  3. Authorization is checked AGAIN immediately before the login change. If it
-//     was revoked meanwhile, the profile change is rolled back and nothing else
-//     happens.
+//  3. Authorization is checked AGAIN immediately before the login change and
+//     FAILS CLOSED: unless the database positively confirms it, the login is
+//     never changed; the profile change is rolled back (or, if that fails, the
+//     correction is flagged for Owner review).
 //  4. Login change, with a time limit.
 //     * Success response         -> confirmed by re-reading -> completed.
 //     * Definite refusal (4xx)   -> login confirmed unchanged -> rolled back.
@@ -59,12 +60,26 @@ Deno.serve(async (req) => {
 
   type State = { gamer_id: string; login: string | null; consistent: boolean };
   const state = async (): Promise<State | "denied" | "unknown"> => {
-    const { data, error } = await admin.rpc("core_svc_gamer_id_state", { p_actor: actor, p_target: targetUserId });
-    if (error) return error.code === "42501" ? "denied" : "unknown";
-    return (data as State[])[0] ?? "unknown";
+    try {
+      const { data, error } = await admin.rpc("core_svc_gamer_id_state", { p_actor: actor, p_target: targetUserId });
+      if (error) return error.code === "42501" ? "denied" : "unknown";
+      return (data as State[])?.[0] ?? "unknown";
+    } catch {
+      return "unknown";
+    }
   };
-  const finish = async (id: number, outcome: "completed" | "rollback" | "needs_review") =>
-    !(await admin.rpc("core_svc_finish_gamer_id", { p_correction: id, p_outcome: outcome })).error;
+  const finish = async (id: number, outcome: "completed" | "rollback" | "needs_review") => {
+    try { return !(await admin.rpc("core_svc_finish_gamer_id", { p_correction: id, p_outcome: outcome })).error; }
+    catch { return false; }
+  };
+  // Undo the pending profile change; if that cannot be done, flag it for the Owner.
+  // (If even the flag cannot be written, the open correction appears in the
+  // Owner's report automatically after two minutes.)
+  const rollbackOrFlag = async (id: number) => {
+    if (await finish(id, "rollback")) return true;
+    await finish(id, "needs_review");
+    return false;
+  };
 
   // 1. Authorized read.
   const before = await state();
@@ -82,10 +97,13 @@ Deno.serve(async (req) => {
   }
   const { correction_id: correction, new_login: newLogin } = (rows as { correction_id: number; new_login: string }[])[0];
 
-  // 3. Re-check authorization right before the login change.
-  if ((await state()) === "denied") {
-    await finish(correction, "rollback");
-    return NOT_ALLOWED();
+  // 3. Re-check authorization right before the login change. Fail closed:
+  //    only a positive answer from the database lets the login change proceed.
+  const recheck = await state();
+  if (recheck === "denied" || recheck === "unknown") {
+    const restored = await rollbackOrFlag(correction);
+    if (recheck === "denied") return NOT_ALLOWED();
+    return json(503, { error: restored ? "Please try again. Nothing was changed." : OWNER_REVIEW });
   }
 
   // 4. Login change with a time limit.
@@ -113,14 +131,10 @@ Deno.serve(async (req) => {
   }
 
   if (outcome === "refused") {
-    const after = await state();
-    if (after !== "denied" && after !== "unknown" && after.login === before.login && await finish(correction, "rollback")) {
-      const check = await state();
-      if (check !== "denied" && check !== "unknown" && check.consistent && check.gamer_id === before.gamer_id) {
-        return json(500, { error: "The login could not be updated. The Gamer ID was restored and nothing changed." });
-      }
+    // The database itself only rolls back if the login is still the old one.
+    if (await rollbackOrFlag(correction)) {
+      return json(500, { error: "The login could not be updated. The Gamer ID was restored and nothing changed." });
     }
-    await finish(correction, "needs_review");
     return json(500, { error: OWNER_REVIEW });
   }
 

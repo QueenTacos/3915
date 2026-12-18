@@ -979,11 +979,12 @@ end $$;
 --   select * from private.login_mismatch_report();
 --   select private.owner_resolve_login_mismatch('<user id>', '<reason>');
 create or replace function private.login_mismatch_report()
-returns table (user_id uuid, ingame_name text, gamer_id text, login text, issue text)
+returns table (user_id uuid, ingame_name text, gamer_id text, login text, issue text, correction_started_at timestamptz)
 language sql stable security definer set search_path = '' as $$
   select p.user_id, p.ingame_name, p.gamer_id, u.email::text,
          case when lower(u.email) is distinct from p.gamer_id || '@' || s.login_domain then 'login does not match Gamer ID'
-              else 'correction not confirmed (' || c.status || ')' end
+              else 'correction not confirmed (' || c.status || ')' end,
+         c.created_at
     from public.core_profiles p left join auth.users u on u.id = p.user_id cross join public.core_site_settings s
     left join private.gamer_id_corrections c on c.target = p.user_id and c.status in ('pending', 'needs_review')
    where lower(u.email) is distinct from p.gamer_id || '@' || s.login_domain
@@ -991,7 +992,7 @@ language sql stable security definer set search_path = '' as $$
 $$;
 create or replace function private.owner_resolve_login_mismatch(p_target uuid, p_reason text)
 returns text language plpgsql security definer set search_path = '' as $$
-declare v_email text; v_domain text; v_local text; v_cur text;
+declare v_email text; v_domain text; v_local text; v_cur text; v_open timestamptz;
 begin
   perform private.require_reason(p_reason);
   select login_domain into v_domain from public.core_site_settings;
@@ -999,6 +1000,14 @@ begin
   if not found then perform private.fail('Account not found.'); end if;
   select lower(email) into v_email from auth.users where id = p_target for update;
   if v_email is null then perform private.fail('This account has no login.'); end if;
+  -- A login change requested shortly before may still be applied late by Auth.
+  -- Resolve only once that window has passed, so the outcome is final.
+  select max(created_at) into v_open from private.gamer_id_corrections
+   where target = p_target and status in ('pending', 'needs_review');
+  if v_open is not null and v_open > now() - interval '10 minutes' then
+    perform private.fail('A delayed login change may still arrive for this account. Wait until '
+      || to_char((v_open + interval '10 minutes') at time zone 'UTC', 'HH24:MI') || ' UTC, then run the report and this step again.');
+  end if;
   if v_email = v_cur || '@' || v_domain then
     -- Already consistent (e.g. a delayed login change completed): just close open corrections.
     if exists (select 1 from private.gamer_id_corrections where target = p_target and status in ('pending', 'needs_review')) then

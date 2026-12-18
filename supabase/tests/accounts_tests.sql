@@ -504,16 +504,25 @@ select test.throws($$select private.owner_resolve_login_mismatch(test.g6103(), '
 reset role;
 select test.ok((select issue from private.login_mismatch_report() where user_id = test.g6103()) = 'login does not match Gamer ID', 'G23 SQL Editor report lists the account');
 select test.throws($$select private.owner_resolve_login_mismatch(test.g6103(), 'short')$$, '%reason%', 'G24 Recovery requires a reason');
+select test.throws($$select private.owner_resolve_login_mismatch(test.g6103(), 'Recovery after interrupted correction')$$, '%delayed login change may still arrive%', 'G24b Recovery waits 10 minutes after the attempt (a delayed Auth change may still land)');
+select test.ok((select correction_started_at is not null from private.login_mismatch_report() where user_id = test.g6103()), 'G24c Report shows when the correction started');
+update private.gamer_id_corrections set created_at = created_at - interval '11 minutes' where id = test.corr(3);   -- 10 minutes pass
 select test.ok(private.owner_resolve_login_mismatch(test.g6103(), 'Recovery after interrupted correction') = '6183', 'G25 Recovery aligns the Gamer ID to the login');
 select test.ok(test.cstatus(3) = 'resolved' and (select count(*) from private.login_mismatch_report()) = 0, 'G26 Correction resolved; nothing left to review');
 select test.ok((select count(*) from public.core_audit_log where field = 'gamer_id' and reason = 'Owner login recovery: Recovery after interrupted correction') = 1, 'G27 Recovery audited');
+-- A delayed Auth change that lands even after recovery is caught by the report and resolved again.
+update auth.users set email = '6184@login.state3915-test.gg' where id = test.g6103();
+select test.ok((select issue from private.login_mismatch_report() where user_id = test.g6103()) = 'login does not match Gamer ID', 'G27b Late Auth change after recovery reappears in the report');
+select test.ok(private.owner_resolve_login_mismatch(test.g6103(), 'Late change after recovery') = '6184', 'G27c Running recovery again aligns to the final login');
+select test.ok((select count(*) from private.login_mismatch_report()) = 0, 'G27d Nothing left to review');
 -- Unknown outcome where the delayed change did apply: Owner closes it without changes.
 set role service_role;
-insert into test.c select 4, correction_id from public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6183', '6185', 'Typo in registration third');
+insert into test.c select 4, correction_id from public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6184', '6185', 'Typo in registration third');
 select public.core_svc_finish_gamer_id(test.corr(4), 'needs_review');
 reset role;
 update auth.users set email = '6185@login.state3915-test.gg' where id = test.g6103();
 select test.ok((select issue from private.login_mismatch_report() where user_id = test.g6103()) like 'correction not confirmed%', 'G28 Report lists an unconfirmed correction even when login and Gamer ID agree');
+update private.gamer_id_corrections set created_at = created_at - interval '11 minutes' where id = test.corr(4);
 select test.ok(private.owner_resolve_login_mismatch(test.g6103(), 'Delayed change confirmed') = '6185', 'G29 Owner closes it; Gamer ID unchanged');
 select test.ok(test.cstatus(4) = 'resolved' and (select count(*) from private.login_mismatch_report()) = 0, 'G29b Correction resolved; nothing left to review');
 select test.throws($$select private.owner_resolve_login_mismatch(test.g6103(), 'Recovery after interrupted correction')$$, '%already match%', 'G30 Recovery refuses accounts with nothing to resolve');

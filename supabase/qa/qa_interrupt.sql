@@ -22,6 +22,16 @@ begin
     get stacked diagnostics v_msg = message_text;
     insert into qa_r values (3, 'Further corrections refused while mismatched', v_msg like '%in progress or awaiting Owner review%', v_msg);
   end;
+  begin
+    perform private.owner_resolve_login_mismatch(v_t, 'QA recovery attempted too early');
+    insert into qa_r values (8, 'Recovery waits 10 minutes for a possibly delayed login change', false, 'was accepted');
+  exception when others then
+    get stacked diagnostics v_msg = message_text;
+    insert into qa_r values (8, 'Recovery waits 10 minutes for a possibly delayed login change', v_msg like '%delayed login change%', v_msg);
+  end;
+  -- Test only: treat the 10 minutes as passed (the real procedure simply waits).
+  update private.gamer_id_corrections set created_at = created_at - interval '11 minutes'
+   where target = v_t and status in ('pending', 'needs_review');
   insert into qa_r values (4, 'Owner recovery aligns the Gamer ID to the login',
     private.owner_resolve_login_mismatch(v_t, 'QA recovery test after simulated interruption') = '99159115', '');
   insert into qa_r values (7, 'Open correction closed as resolved',
