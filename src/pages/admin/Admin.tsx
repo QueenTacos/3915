@@ -152,6 +152,7 @@ export function Members() {
 
 export function StateAlliances() {
   const [rows, setRows] = useState<{ id: string; tag: string; name: string; active: boolean; version: number }[]>([]);
+  const [editing, setEditing] = useState<{ id: string; tag: string; name: string; version: number } | null>(null);
   const [f, setF] = useState({ tag: "", name: "" }); const [err, setErr] = useState("");
   const load = useCallback(() => supabase.from("core_alliances").select("*").order("tag").then(({ data }) => setRows(data ?? [])), []);
   useEffect(() => { load(); }, [load]);
@@ -164,10 +165,11 @@ export function StateAlliances() {
         <button onClick={async () => { const { error } = await supabase.from("core_alliances").insert(f); if (error) setErr(error.message); else { setF({ tag: "", name: "" }); load(); } }}>Add</button>
       </div>
       <ErrorLine e={err} />
-      <table className="simple"><thead><tr><th>Tag</th><th>Name</th><th>Active</th></tr></thead><tbody>
+      <table className="simple"><thead><tr><th>Tag</th><th>Name</th><th>Active</th><th>Actions</th></tr></thead><tbody>
         {rows.map((r) => <tr key={r.id}><td>{r.tag}</td><td>{r.name}</td><td>
-          <input type="checkbox" checked={r.active} onChange={async (e) => { const { error } = await supabase.from("core_alliances").update({ active: e.target.checked, version: r.version }).eq("id", r.id); if (error) setErr(error.message); load(); }} /></td></tr>)}
+          <input type="checkbox" checked={r.active} onChange={async (e) => { const { error } = await supabase.from("core_alliances").update({ active: e.target.checked, version: r.version }).eq("id", r.id); if (error) setErr(error.message); load(); }} /></td><td className="row"><button className="secondary" onClick={() => setEditing(r)}>Edit</button><button className="danger" onClick={async () => { if (!confirm(`Delete [${r.tag}] ${r.name}? This cannot be undone.`)) return; setErr(""); const { error, data } = await supabase.from("core_alliances").delete().eq("id", r.id).eq("version", r.version).select("id"); if (error) setErr(error.code === "23503" ? "Alliance is in use. Deactivate it instead." : error.message); else if (!data?.length) setErr("Delete not permitted or alliance changed. Refresh and try again."); load(); }}>Delete</button></td></tr>)}
       </tbody></table>
+      {editing && <Modal title="Edit alliance" onClose={() => setEditing(null)}><label>Tag<input value={editing.tag} onChange={(e) => setEditing({ ...editing, tag: e.target.value })} /></label><label>Name<input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></label><button onClick={async () => { setErr(""); const { error, data } = await supabase.from("core_alliances").update({ tag: editing.tag.trim(), name: editing.name.trim(), version: editing.version }).eq("id", editing.id).select("id"); if (error || !data?.length) { setErr(error?.message ?? "Alliance could not be updated."); setEditing(null); } else setEditing(null); load(); }}>Save changes</button></Modal>}
     </AdminShell>
   );
 }
