@@ -6,6 +6,7 @@ import { FURNACE_LEVELS, BUILDING_LEVELS, computeBagPoints, countSelectedSlots, 
 import { BagWizard } from "../member/SvsBag";
 import { AdminSchedule } from "./AdminSchedule";
 import { AdminShell } from "./Admin";
+import { useAuth } from "../../lib/auth";
 
 type Ev = { id: string; title: string; opponent_state: number | null; prep_starts_at: string | null; battle_starts_at: string | null; ends_at: string | null;
   status: string; public_notes: string | null; score_entry_open: boolean; battle_alliance_id: string | null; version: number };
@@ -21,6 +22,7 @@ export function AdminSvs({ section }: { section: SvsSection }) {
   const [tick, setTick] = useState(0); const settings = useStateSettings(tick);
   const [alliances, setAlliances] = useState<{ id: string; tag: string }[]>([]);
   const [subs, setSubs] = useState<SubRow[]>([]); const [sigs, setSigs] = useState<SigRow[]>([]); const [editBag, setEditBag] = useState("");
+  const [status, setStatus] = useState<Record<string, string>>({}); const { isOwner } = useAuth();
   const [members, setMembers] = useState<{ user_id: string; ingame_name: string; gamer_id: string; alliance_id: string | null }[]>([]);
   const [player, setPlayer] = useState("");
   const [note, setNote] = useState<{ note: string; version: number } | null>(null);
@@ -39,7 +41,11 @@ export function AdminSvs({ section }: { section: SvsSection }) {
   const loadPlayer = useCallback(async () => {
     if (ev) setBoard(await rpc("svs_scoreboard", { p_event_id: ev }).catch(() => []) as typeof board);
     if (ev) {
+      // Bag contents: only rows this account may read (Owner: all; others: own
+      // and, for alliance leadership, their alliance). Status comes separately.
       setSubs(((await supabase.from("svs_bags").select("user_id,submitted,draft,submitted_at").eq("event_id", ev)).data as SubRow[]) ?? []);
+      const st = await rpc<{ user_id: string; bag_status: string }[]>("svs_bag_status", { p_event_id: ev }).catch(() => []);
+      setStatus(Object.fromEntries(st.map((x) => [x.user_id, x.bag_status])));
       setSigs(((await supabase.from("svs_battle_signups").select("user_id,alliance_id,participation,furnace_level").eq("event_id", ev)).data as SigRow[]) ?? []);
     }
     if (!player) return;
@@ -97,13 +103,14 @@ export function AdminSvs({ section }: { section: SvsSection }) {
       {cur && section === "bags" && <div className="card">
         <h2>Bag submissions — {cur.title}</h2>
         <p className="muted">Estimated points are calculated from bags and are separate from actual reported scores.</p>
+        {!isOwner && <p className="muted">Individual bag details are private: you see submission status for everyone, and bag details only for players whose bags you are entitled to see.</p>}
         <div style={{ overflowX: "auto" }}><table className="simple"><thead><tr><th>Member</th><th>Bag</th><th>Time slots</th><th>Est. points</th><th /></tr></thead><tbody>
           {members.map((m) => { const b = subs.find((x) => x.user_id === m.user_id); const sub = b?.submitted;
             return <tr key={m.user_id}><td>{m.ingame_name}</td>
-              <td>{sub ? <span className="badge b-yes">SUBMITTED</span> : b?.draft ? <span className="badge b-pending">DRAFT</span> : <span className="badge b-no">MISSING</span>}</td>
-              <td>{sub ? `${countSelectedSlots(sub).n}${bagSubmissionIsComplete(sub) ? "" : " (incomplete)"}` : "—"}</td>
-              <td>{sub ? fmtNum(computeBagPoints(sub.values).total) : "—"}</td>
-              <td><button className="secondary" onClick={() => setEditBag(m.user_id)}>{sub ? "Edit bag" : "Enter bag"}</button></td></tr>; })}
+              <td>{status[m.user_id] === "submitted" ? <span className="badge b-yes">SUBMITTED</span> : status[m.user_id] === "draft" ? <span className="badge b-pending">DRAFT</span> : <span className="badge b-no">MISSING</span>}</td>
+              <td>{sub ? `${countSelectedSlots(sub).n}${bagSubmissionIsComplete(sub) ? "" : " (incomplete)"}` : status[m.user_id] === "submitted" ? <span className="muted">private</span> : "—"}</td>
+              <td>{sub ? fmtNum(computeBagPoints(sub.values).total) : status[m.user_id] === "submitted" ? <span className="muted">private</span> : "—"}</td>
+              <td>{isOwner && <button className="secondary" onClick={() => setEditBag(m.user_id)}>{sub ? "Edit bag" : "Enter bag"}</button>}</td></tr>; })}
         </tbody></table></div>
       </div>}
       {cur && section === "signups" && <div className="card">
@@ -120,6 +127,7 @@ export function AdminSvs({ section }: { section: SvsSection }) {
       </div>}
       {cur && section === "appointments" && <>
         <h2>{cur.title}</h2>
+        {!isOwner && <p className="muted">The optimizer can only use bags you are entitled to see. For the full state-wide schedule, the Owner should run it.</p>}
         <AdminSchedule eventId={cur.id} open={cur.status === "scheduled" || cur.status === "active"}
           members={schedMembers} subs={schedSubs} allianceOf={allianceOf} stateNumber={settings?.state_number ?? 3915} />
       </>}

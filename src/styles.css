@@ -158,3 +158,22 @@ fieldset:disabled{ opacity:.75; }
 .slot-grid > *{ min-width:0; }
 .slot{ flex-wrap:wrap; gap:4px 6px; min-width:0; }
 .slot select{ min-width:0; }
+
+/* Mobile: keep the last rows clear of the fixed bottom navigation, and show
+   rosters as stacked cards instead of a wide sideways-scrolling table. */
+@media (max-width:900px){
+  body{ padding-bottom:calc(104px + env(safe-area-inset-bottom)); }
+}
+.roster-wrap{ overflow-x:auto; }
+@media (max-width:640px){
+  .roster-wrap{ overflow-x:visible; }
+  table.roster thead{ display:none; }
+  table.roster, table.roster tbody, table.roster tr, table.roster td{ display:block; width:100%; }
+  table.roster tr{ border:1px solid var(--border); border-radius:10px; padding:10px 12px; margin-bottom:10px; background:var(--panel, transparent); }
+  table.roster td{ display:flex; justify-content:space-between; align-items:center; gap:10px; padding:4px 0; border:none; min-width:0; }
+  table.roster td::before{ content:attr(data-label); font-size:11px; letter-spacing:.5px; text-transform:uppercase; color:var(--text-faint); flex:none; }
+  table.roster td[data-label="Name"]{ font-size:15px; }
+  table.roster td[data-label="Name"]::before{ display:none; }
+  table.roster td[data-label="Actions"]{ flex-wrap:wrap; justify-content:flex-start; padding-top:8px; }
+  table.roster td[data-label="Actions"]::before{ display:none; }
+}

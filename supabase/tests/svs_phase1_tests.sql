@@ -67,13 +67,16 @@ reset role;
 
 -- Administrators -------------------------------------------------------------
 set role authenticated; select test.login('2001');
-select test.ok(test.n('select * from public.svs_bags') = 1, 'P1-31 Admin can view every bag');
+select test.ok(test.n('select * from public.svs_bags') = 0, 'P1-31 Site administrators cannot view other players'' bags (Migration 9)');
+select test.throws($$select public.svs_admin_save_bag(test.id('svs'), test.uid('5001'), '{"values":{"sp_general":10}}', test.bagver('5001'), 'Corrected from screenshot')$$, '%Only the Owner%', 'P1-31a Site administrators cannot edit other players'' bags (Migration 9)');
+select test.login('1000');
+select test.ok(test.n('select * from public.svs_bags') = 1, 'P1-31b Owner can view every bag');
 update public.svs_bags set submitted = '{"values":{}}', version = test.bagver('5001') where user_id = test.uid('5001');
-select test.ok((select submitted <> '{"values":{}}'::jsonb from public.svs_bags where user_id = test.uid('5001')), 'P1-32 Admin cannot edit another bag directly (only via the reason-checked function)');
-select test.throws($$select public.svs_admin_save_bag(test.id('svs'), test.uid('5001'), '{"values":{"sp_general":10}}', test.bagver('5001'), 'short')$$, '%reason%', 'P1-33 Admin RPC requires a 10+ character reason');
-select test.runs($$select public.svs_admin_save_bag(test.id('svs'), test.uid('5001'), '{"values":{"sp_general":10}}', test.bagver('5001'), 'Corrected from screenshot')$$, 'P1-34 Admin edits a bag with a reason');
+select test.ok((select submitted <> '{"values":{}}'::jsonb from public.svs_bags where user_id = test.uid('5001')), 'P1-32 Owner cannot edit another bag directly (only via the reason-checked function)');
+select test.throws($$select public.svs_admin_save_bag(test.id('svs'), test.uid('5001'), '{"values":{"sp_general":10}}', test.bagver('5001'), 'short')$$, '%reason%', 'P1-33 Owner bag edit requires a 10+ character reason');
+select test.runs($$select public.svs_admin_save_bag(test.id('svs'), test.uid('5001'), '{"values":{"sp_general":10}}', test.bagver('5001'), 'Corrected from screenshot')$$, 'P1-34 Owner edits a bag with a reason');
 reset role;
-select test.ok((select count(*) from public.core_audit_log where entity_type = 'bag' and action = 'resubmit' and reason = 'Corrected from screenshot' and new_value is not null and old_value is not null) = 1, 'P1-35 Admin bag edit audited with old/new values and reason');
+select test.ok((select count(*) from public.core_audit_log where entity_type = 'bag' and action = 'resubmit' and reason = 'Corrected from screenshot' and new_value is not null and old_value is not null and visibility = 'owner_only') = 1, 'P1-35 Owner bag edit audited with old/new values and reason, Owner-only');
 select test.ok((select count(*) from public.core_audit_log where entity_type = 'bag' and action = 'submit' and new_value is null) = 1, 'P1-36 Member submission audited without exposing bag contents');
 
 -- Stale-session protection: an admin correction makes the member's older draft stale

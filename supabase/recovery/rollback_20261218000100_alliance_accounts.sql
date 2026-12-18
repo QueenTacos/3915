@@ -1,23 +1,68 @@
 -- State 3915: ROLLBACK for 20261218000100_alliance_accounts.sql.
 -- Run only if the post-install check fails or the release must be undone.
--- Removes alliance roles, game rank and farm status (that data is lost);
--- restores the previous registration function and SVS bag read policy.
+-- Removes alliance roles, game rank and farm status (that data is lost) and the
+-- new functions; restores the previous registration function, SVS bag read
+-- policy, administrator bag edit and bag audit exactly as before.
 -- Keeps core_edit_member_details (it existed before this migration).
 begin;
 set local lock_timeout = '10s';
 drop trigger if exists core_profiles_role_autorevoke on public.core_profiles;
 drop function if exists public.alliance_overview(uuid, uuid);
+drop function if exists public.alliance_stats(uuid, uuid);
+drop function if exists public.svs_bag_status(uuid);
+drop function if exists public.core_login_mismatches();
+drop function if exists public.core_svc_correct_gamer_id(uuid, uuid, text, text, text);
 drop function if exists public.core_manage_member(uuid, int, jsonb);
 drop function if exists public.core_set_alliance_role(uuid, text);
 drop function if exists private.alliance_role_autorevoke();
 drop policy if exists svs_bags_read on public.svs_bags;
 create policy svs_bags_read on public.svs_bags for select to authenticated
   using ((user_id = auth.uid() and private.is_member()) or private.is_admin());
+drop function if exists private.can_read_bag(uuid);
+drop function if exists private.bag_points(jsonb, text);
+drop function if exists private.bag_num(jsonb);
+drop function if exists private.bag_truthy(jsonb);
 drop function if exists private.member_manage_level(uuid);
 drop function if exists private.can_view_member_bag(uuid);
 drop function if exists private.manages_alliance(uuid);
 drop function if exists private.my_alliance_role();
 drop table if exists public.core_alliance_roles;
+
+create or replace function public.svs_admin_save_bag(p_event_id uuid, p_user_id uuid, p_submitted jsonb,
+  p_expected_version int, p_reason text)
+returns int language plpgsql security definer set search_path = '' as $$
+declare v_version int;
+begin
+  if not private.is_admin() then perform private.fail('Only administrators can do this.', '42501'); end if;
+  perform private.require_reason(p_reason);
+  perform private.set_context(p_reason);
+  if p_expected_version is null then
+    if exists (select 1 from public.svs_bags where event_id = p_event_id and user_id = p_user_id) then
+      perform private.fail('conflict: this bag was changed by someone else; reload and try again', 'PT409');
+    end if;
+    insert into public.svs_bags (event_id, user_id, submitted) values (p_event_id, p_user_id, p_submitted)
+      returning version into v_version;
+  else
+    update public.svs_bags set submitted = p_submitted, draft_based_on = submitted_at, version = p_expected_version
+     where event_id = p_event_id and user_id = p_user_id returning version into v_version;
+    if not found then perform private.fail('Bag not found.'); end if;
+  end if;
+  return v_version;
+end $$;
+
+create or replace function private.svs_bags_audit()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare v_other boolean := new.user_id is distinct from auth.uid();
+begin
+  if new.submitted is not null and (tg_op = 'INSERT' or new.submitted is distinct from old.submitted) then
+    perform private.audit('svs', 'bag', new.event_id || ':' || new.user_id,
+      case when tg_op = 'INSERT' or old.submitted is null then 'submit' else 'resubmit' end, 'submitted',
+      case when v_other and tg_op = 'UPDATE' then old.submitted end, case when v_other then new.submitted end,
+      null, 'admin', null, null, null, new.user_id);
+  end if;
+  return null;
+end $$;
+
 create or replace function private.handle_new_auth_user()
 returns trigger language plpgsql security definer set search_path = '' as $$
 declare
@@ -102,6 +147,7 @@ begin
 
   return new;
 end $$;
+
 revoke update (farm_account) on public.core_profiles from authenticated;
 alter table public.core_profiles drop column if exists game_rank, drop column if exists farm_account;
 commit;

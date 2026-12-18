@@ -2,11 +2,16 @@
 // The service-role key exists only as a Supabase Edge Function secret
 // (SUPABASE_SERVICE_ROLE_KEY, provided by the platform). Never in GitHub or the browser.
 //
-// Flow: verify the caller's session -> read the current Gamer ID -> the database
-// decides whether this caller may correct this account and records the change
-// with the reason (core_svc_authorize_gamer_id_correction) -> change the login
-// to <new id>@<login domain>. If the login change fails, the profile change is
-// reversed so the Gamer ID and the login never disagree.
+// 1. Verify the caller's session; read the target's Gamer ID and login.
+// 2. Refuse if the login and Gamer ID are already out of step.
+// 3. core_svc_correct_gamer_id (compare-and-swap on the old Gamer ID; checks
+//    permission, reason, uniqueness, and that the login still matches) updates
+//    the profile and records the audit entry.
+// 4. Change the login. If that fails, roll the profile back with the same
+//    compare-and-swap call and CONFIRM the rollback by re-reading both sides.
+// 5. Confirm the final state (profile Gamer ID and login agree).
+// Concurrent corrections of the same account: only one compare-and-swap can
+// succeed; any other attempt gets a conflict and changes nothing.
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
 const cors = {
@@ -37,23 +42,50 @@ Deno.serve(async (req) => {
   if (!/^[0-9a-f-]{36}$/i.test(targetUserId ?? "")) return json(400, { error: "Invalid account" });
   if (!/^[0-9]{1,20}$/.test(newGamerId ?? "")) return json(400, { error: "Gamer ID must be digits only." });
 
-  const { data: before, error: readError } = await admin.from("core_profiles").select("gamer_id").eq("user_id", targetUserId).maybeSingle();
-  if (readError || !before) return json(404, { error: "Account not found" });
+  // Current state of both sides.
+  const snapshot = async () => {
+    const [{ data: p }, { data: u }, { data: s }] = await Promise.all([
+      admin.from("core_profiles").select("gamer_id").eq("user_id", targetUserId).maybeSingle(),
+      admin.auth.admin.getUserById(targetUserId),
+      admin.from("core_site_settings").select("login_domain").maybeSingle(),
+    ]);
+    const gamerId = p?.gamer_id as string | undefined;
+    const login = u?.user?.email?.toLowerCase();
+    const domain = s?.login_domain as string | undefined;
+    return { gamerId, login, domain, consistent: !!gamerId && !!domain && login === `${gamerId}@${domain}` };
+  };
 
-  // The database checks permission (admins only; Owner and other admins protected),
-  // the reason, uniqueness, updates the profile and records the audit entry.
-  const { data: newEmail, error: authzError } = await admin.rpc("core_svc_authorize_gamer_id_correction", {
-    p_actor: caller.user.id, p_target: targetUserId, p_new_gamer_id: newGamerId, p_reason: reason ?? "",
+  const before = await snapshot();
+  if (!before.gamerId || !before.login) return json(404, { error: "Account not found" });
+  if (!before.consistent) {
+    return json(409, { error: "This account's login and Gamer ID do not match. The Owner must review it before any correction." });
+  }
+
+  const { data: newEmail, error: casError } = await admin.rpc("core_svc_correct_gamer_id", {
+    p_actor: caller.user.id, p_target: targetUserId, p_expected_gamer_id: before.gamerId,
+    p_new_gamer_id: newGamerId, p_reason: reason ?? "",
   });
-  if (authzError) return json(403, { error: authzError.message });
+  if (casError) return json(casError.code === "PT409" ? 409 : 403, { error: casError.message });
 
   const { error: updateError } = await admin.auth.admin.updateUserById(targetUserId, { email: newEmail as string, email_confirm: true });
   if (updateError) {
-    await admin.rpc("core_svc_authorize_gamer_id_correction", {
-      p_actor: caller.user.id, p_target: targetUserId, p_new_gamer_id: before.gamer_id,
-      p_reason: "Automatic rollback: the login could not be updated",
+    const { error: rbError } = await admin.rpc("core_svc_correct_gamer_id", {
+      p_actor: caller.user.id, p_target: targetUserId, p_expected_gamer_id: newGamerId,
+      p_new_gamer_id: before.gamerId, p_reason: "Automatic rollback: the login could not be updated",
     });
-    return json(500, { error: "The login could not be updated; the Gamer ID was left unchanged." });
+    const after = await snapshot();
+    if (!rbError && after.consistent && after.gamerId === before.gamerId) {
+      return json(500, { error: "The login could not be updated. The Gamer ID was restored and nothing changed." });
+    }
+    console.error("gamer-id-correction: rollback not confirmed", { targetUserId, rbError: rbError?.message, after });
+    return json(500, { error: "ATTENTION: the login could not be updated and the automatic rollback could not be confirmed. "
+      + "The Gamer ID and login of this account may not match. Do not retry; the Owner must review this account." });
+  }
+
+  const after = await snapshot();
+  if (!after.consistent || after.gamerId !== newGamerId) {
+    console.error("gamer-id-correction: final state inconsistent", { targetUserId, after });
+    return json(500, { error: "ATTENTION: the correction finished but the login and Gamer ID do not match. The Owner must review this account." });
   }
   return json(200, { gamerId: newGamerId });
 });

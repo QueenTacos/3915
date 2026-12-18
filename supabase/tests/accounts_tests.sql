@@ -28,6 +28,11 @@ select test.runs($$select test.reg('6201', 'MemberBBB', 'R2', 'false', 'BBB')$$,
 select test.runs($$select test.reg('6105', 'PendingAAA', 'R1', 'false', 'AAA')$$, 'AC9 pending member registers');
 select test.ok((select game_rank || '/' || farm_account || '/' || account_status from public.core_profiles where gamer_id = '6103') = 'R3/true/pending', 'AC10 Rank and farm stored; account pending');
 select test.ok(test.role('6101') is null, 'AC11 Self-reported R5 grants no privilege');
+insert into public.core_alliances (tag, name, active) values ('ZZZ', 'Disbanded', false);
+select test.throws($$select test.reg('6198', 'NoAlliance', 'R1', 'false', 'NONE')$$, '%Choose your alliance%', 'AC12 State member registration requires an alliance');
+select test.throws($$select test.reg('6199', 'OldAlliance', 'R1', 'false', 'ZZZ')$$, '%active alliance%', 'AC13 Registration rejects an inactive alliance');
+select test.throws($$insert into auth.users (email, raw_user_meta_data) values ('6197@login.state3915-test.gg',
+  '{"gamer_id":"6197","signup_kind":"member","ingame_name":"X","current_state":1,"game_rank":"R1","farm_account":"false","alliance_id":"not-a-uuid"}')$$, '%active alliance%', 'AC14 Registration rejects a malformed alliance');
 set role authenticated; select test.login('2001');
 select public.core_decide_member(test.uid(g), true, test.pver(g), test.cal(t)) from (values ('6101','AAA'),('6102','AAA'),('6103','AAA'),('6104','AAA'),('6201','BBB')) v(g, t);
 select test.login('1000'); select public.core_set_registration_open(false); reset role;
@@ -101,6 +106,20 @@ select test.login('6101');
 update public.svs_bags set submitted = '{"values":{}}', version = 99 where user_id = test.uid('6103');
 reset role;
 select test.ok((select submitted ->> 'values' <> '{}' from public.svs_bags where user_id = test.uid('6103')), 'B7 Leaders can view, not change, members'' bags');
+set role authenticated; select test.login('2001');
+select test.ok(test.n($$select 1 from public.svs_bags where user_id = test.uid('6103')$$) = 0, 'B8 Site administrator cannot see a member''s bag');
+select test.ok(test.n($$select 1 from public.svs_bags where user_id <> auth.uid()$$) = 0, 'B9 Site administrator sees no other player''s bag at all');
+select test.ok((select bag_status from public.svs_bag_status(test.id('svs')) where user_id = test.uid('6103')) = 'submitted', 'B10 Administrators see submission status only (svs_bag_status)');
+select test.ok((select can_view_bag from public.alliance_overview(test.cal('AAA'), test.id('svs')) where ingame_name like 'R3AAA%') is false, 'B11 Overview: administrator is not offered the bag');
+select test.ok(test.n($$select 1 from public.core_audit_log where entity_type = 'bag' and (new_value is not null or old_value is not null)$$) = 0, 'B12 Administrators cannot read bag contents through the audit log');
+select test.throws($$select public.svs_admin_save_bag(test.id('svs'), test.uid('6103'), '{"values":{}}', 1, 'Trying an admin edit here')$$, '%Only the Owner%', 'B13 Administrator cannot edit (and so reveal/replace) a bag');
+select test.login('6101');
+select test.ok((select can_view_bag from public.alliance_overview(test.cal('AAA'), test.id('svs')) where ingame_name like 'R3AAA%'), 'B14 Overview: verified R5 is offered the bag');
+select test.throws($$select public.svs_admin_save_bag(test.id('svs'), test.uid('6103'), '{"values":{}}', 1, 'Trying a leader edit here')$$, '%Only the Owner%', 'B15 Leader cannot edit a member''s bag');
+select test.throws($$select * from public.svs_bag_status(test.id('svs'))$$, '%Only administrators%', 'B16 Non-administrators cannot list state-wide bag status');
+select test.login('1000');
+select test.ok(test.n($$select 1 from public.svs_bags where user_id = test.uid('6103')$$) = 1, 'B17 Owner sees every bag');
+reset role;
 
 -- Alliance overview -----------------------------------------------------------------
 set role authenticated; select test.login('5001');
@@ -125,12 +144,47 @@ select test.throws($$select * from public.alliance_overview(test.id('svs'), test
 select test.throws($$select * from public.core_alliance_roles$$, '%permission denied%', 'O12 Visitors cannot read privileges');
 reset role;
 
+-- Alliance statistics (one definition for every view) ------------------------------------
+create function test.expected_stats(p_tag text) returns text language sql security definer as $$
+  select row(
+    (select count(*) from public.core_profiles where account_class = 'state_member' and account_status = 'active' and alliance_id = test.cal(p_tag)),
+    (select count(*) from public.core_profiles where account_class = 'state_member' and account_status = 'pending' and requested_alliance_id = test.cal(p_tag)),
+    (select count(*) from public.core_profiles p join public.svs_bags b on b.user_id = p.user_id and b.event_id = test.id('svs') and b.submitted is not null
+      where p.account_class = 'state_member' and p.account_status = 'active' and p.alliance_id = test.cal(p_tag)),
+    (select count(*) from public.core_profiles where account_class = 'state_member' and account_status = 'active' and alliance_id = test.cal(p_tag) and farm_account),
+    (select coalesce(sum(private.bag_points(b.submitted -> 'values', (select max_furnace_level from public.core_state_settings))), 0)
+       from public.core_profiles p join public.svs_bags b on b.user_id = p.user_id and b.event_id = test.id('svs') and b.submitted is not null
+      where p.account_class = 'state_member' and p.account_status = 'active' and p.alliance_id = test.cal(p_tag)))::text $$;
+create function test.stats_text(p_tag text) returns text language sql as $$
+  select row(active_members, pending_members, bags_submitted, farm_accounts, est_points)::text from public.alliance_stats(test.cal(p_tag), test.id('svs')) $$;
+grant execute on all functions in schema test to anon, authenticated, service_role;
+-- A bag with known points (Mithril 144,000 + 2 Charm Guides 140) for an AAA member
+set role authenticated; select test.login('6102');
+select test.runs($$insert into public.svs_bags (event_id, user_id, submitted) values (test.id('svs'), auth.uid(), '{"values":{"d5_mithril":1,"d1_charm_guide":2}}')$$, 'S0 R4 submits a bag with known points');
+select test.login('5002');
+select test.ok(test.stats_text('AAA') = test.expected_stats('AAA'), 'S1 Member stats match the definition (active only, pending separate)');
+select test.ok((select est_points >= 144140 from public.alliance_stats(test.cal('AAA'), test.id('svs'))), 'S2 Members see estimated submitted bag points');
+select test.ok((select pending_members >= 1 and active_members = (select count(*) from public.alliance_overview(test.cal('AAA'), test.id('svs')))
+  from public.alliance_stats(test.cal('AAA'), test.id('svs'))), 'S3 Member view: roster and statistics agree; pending excluded');
+select test.ok((select completion_pct = case when active_members = 0 then 0 else round(100.0 * bags_submitted / active_members) end
+  from public.alliance_stats(test.cal('AAA'), test.id('svs'))), 'S4 Completion % = submitted / active members');
+select test.login('6101'); select test.ok(test.stats_text('AAA') = test.expected_stats('AAA'), 'S5 Leader sees identical statistics');
+select test.ok((select count(*) from public.alliance_overview(test.cal('AAA'), test.id('svs')) where account_status = 'active')
+  = (select active_members from public.alliance_stats(test.cal('AAA'), test.id('svs'))), 'S6 Leader view: active roster rows = active members');
+select test.login('1000'); select test.ok(test.stats_text('AAA') = test.expected_stats('AAA'), 'S7 Owner sees identical statistics');
+select test.login('2001'); select test.ok(test.stats_text('AAA') = test.expected_stats('AAA'), 'S8 Administrator sees identical statistics (aggregates only)');
+select test.login('6201'); select test.throws($$select * from public.alliance_stats(test.cal('AAA'), test.id('svs'))$$, '%own alliance%', 'S9 Other alliance cannot see statistics');
+select test.login('6105'); select test.throws($$select * from public.alliance_stats(test.cal('AAA'), test.id('svs'))$$, '%own alliance%', 'S10 Pending member cannot see statistics');
+reset role; set role anon;
+select test.throws($$select * from public.alliance_stats(test.cal('AAA'), test.id('svs'))$$, '%permission denied%', 'S11 Visitors cannot see statistics');
+reset role;
+
 -- Automatic revocation ------------------------------------------------------------------
 set role authenticated; select test.login('6101');
 select test.runs($$select public.core_manage_member(test.uid('6102'), test.pver('6102'), '{"game_rank":"R3"}')$$, 'R1 Leader demotes the authorized R4');
 reset role;
-select test.ok(test.role('6102') is null, 'R2 Demotion below R4 revoked the privilege automatically');
-select test.ok((select count(*) from public.core_audit_log where entity_type = 'alliance_role' and action = 'auto_revoke' and reason = 'Below rank R4') = 1, 'R3 Automatic revocation audited');
+select test.ok(test.role('6102') is null, 'R2 Demotion from R4 revoked the privilege automatically');
+select test.ok((select count(*) from public.core_audit_log where entity_type = 'alliance_role' and action = 'auto_revoke' and reason = 'No longer rank R4') = 1, 'R3 Automatic revocation audited');
 set role authenticated; select test.login('6102');
 select test.ok(test.n($$select 1 from public.svs_bags where user_id = test.uid('6103')$$) = 0, 'R4 Revoked officer loses bag access immediately');
 select test.login('1000');
@@ -146,10 +200,53 @@ select test.ok(test.role('6101') is null, 'R8 Suspension revoked leadership');
 set role authenticated; select test.login('6101');
 select test.ok(test.n($$select 1 from public.svs_bags where user_id = test.uid('6103')$$) = 0, 'R9 Suspended leader has no bag access');
 reset role;
+set role authenticated; select test.login('1000');
+select public.core_manage_member(test.uid('6102'), test.pver('6102'), '{"game_rank":"R4"}');
+select test.runs($$select public.core_set_alliance_role(test.uid('6102'), 'officer')$$, 'R10 Owner re-authorizes the R4');
+select test.runs($$select public.core_manage_member(test.uid('6102'), test.pver('6102'), '{"game_rank":"R5"}')$$, 'R11 Owner promotes the R4 to R5');
+reset role;
+select test.ok(test.role('6102') is null, 'R12 Promotion to R5 revoked the R4 privilege (no automatic leadership)');
+select test.ok((select count(*) from public.core_audit_log where entity_type = 'alliance_role' and action = 'auto_revoke' and reason = 'No longer rank R4') = 2, 'R13 Promotion revocation audited');
+set role authenticated; select test.login('6102');
+select test.ok(test.n($$select 1 from public.svs_bags where user_id = test.uid('6103')$$) = 0, 'R14 Promoted, unverified R5 has no bag access');
+reset role;
 
 -- Existing features unaffected --------------------------------------------------------
 select test.ok((select count(*) from public.core_owner) = 1 and private.is_owner_uid(test.uid('1000')), 'X1 Owner preserved');
 select test.ok(not (select registration_open from public.core_site_settings), 'X2 Registration closed again');
 set role authenticated; select test.login('6104');
 select test.throws($$select * from public.alliance_overview(test.cal('AAA'), test.id('svs'))$$, '%own alliance%', 'O9c Active member without an alliance cannot view an alliance');
+reset role;
+
+-- Gamer ID correction (Edge Function path, service role) --------------------------------
+create table test.g as select test.uid('6103') as id;
+create function test.g6103() returns uuid language sql stable security definer as $$ select id from test.g $$;
+grant select on test.g to authenticated, service_role;
+grant execute on all functions in schema test to anon, authenticated, service_role;
+set role authenticated; select test.login('2001');
+select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6103', '6183', 'Typo in registration')$$, '%permission denied%', 'G1 Browsers cannot call the correction function');
+select test.throws($$select * from public.core_login_mismatches()$$, '%Only the Owner%', 'G2 Only the Owner can list login mismatches');
+reset role; set role service_role;
+select test.throws($$select public.core_svc_correct_gamer_id(test.uid('5001'), test.g6103(), '6103', '6183', 'Typo in registration')$$, '%Only administrators%', 'G3 Non-administrator actor refused');
+select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6103', '6183', 'short')$$, '%reason%', 'G4 Reason required');
+select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '9999', '6183', 'Typo in registration')$$, 'conflict%', 'G5 Stale expected Gamer ID refused (concurrent correction)');
+select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6103', '6201', 'Typo in registration')$$, '%already registered%', 'G6 Duplicate Gamer ID refused');
+select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.uid('1000'), '1000', '1001', 'Typo in registration')$$, '%protected%', 'G7 Owner account protected');
+select test.ok(public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6103', '6183', 'Typo in registration') = '6183@login.state3915-test.gg', 'G8 Correction updates the profile and returns the new login');
+-- The login change "failed": login still 6103, profile 6183.
+select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6183', '6190', 'Second correction')$$, '%do not match%', 'G9 No new correction while login and profile are out of step');
+select test.runs($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6183', '6103', 'Automatic rollback: the login could not be updated')$$, 'G10 Automatic rollback restores the Gamer ID');
+select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6183', '6103', 'Automatic rollback: the login could not be updated')$$, 'conflict%', 'G11 Repeated rollback is refused (compare-and-swap)');
+reset role;
+select test.ok((select gamer_id from public.core_profiles where user_id = test.g6103()) = '6103', 'G12 Profile back to the original Gamer ID');
+select test.ok((select count(*) from public.core_audit_log where field = 'gamer_id' and reason = 'Typo in registration') >= 1
+  and (select count(*) from public.core_audit_log where field = 'gamer_id' and reason like 'Automatic rollback%') >= 1, 'G13 Correction and rollback audited with reasons');
+set role service_role;
+select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6103', '6183', 'Typo in registration');
+reset role; set role authenticated; select test.login('1000');
+select test.ok((select count(*) from public.core_login_mismatches() where gamer_id = '6183') = 1, 'G14 Owner check shows the account whose login has not changed yet');
+reset role;
+update auth.users set email = '6183@login.state3915-test.gg' where id = test.g6103();
+set role authenticated; select test.login('1000');
+select test.ok((select count(*) from public.core_login_mismatches()) = 0, 'G15 After the login change nothing is out of step');
 reset role;

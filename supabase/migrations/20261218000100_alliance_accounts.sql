@@ -2,26 +2,33 @@
 -- State 3915 — Migration 9: account details and alliance management.
 --
 --   * Profile: self-reported in-game rank (R5–R1) and farm-account flag.
---   * Registration: rank and farm status are required for State members.
+--   * Registration: alliance, rank and farm status are required for State members.
 --   * Alliance privileges, stored SEPARATELY from the in-game rank:
 --       leader  = verified R5 (granted only by the Owner)
 --       officer = authorized R4 (granted by the Owner or the alliance's leader)
 --     A self-reported rank never grants anything. Privileges are revoked
---     automatically when the player leaves the alliance, drops below the
---     required rank, or is no longer an active State member.
+--     automatically when the player leaves the alliance, when the rank is no
+--     longer exactly R5 (leader) / R4 (officer), or when the account is no
+--     longer an active State member. Promotion to R5 never carries an officer
+--     privilege over: the Owner must verify the new leader separately.
 --   * Member management with a permission hierarchy (core_manage_member):
 --     routine edits are audited automatically, no reason required.
---   * SVS bag privacy: individual bags are visible to the player, the Owner and
---     site administrators (state-wide SVS operations), and the verified leader
---     and authorized officers of the player's own alliance — enforced by RLS.
---   * Alliance dashboard data (alliance_overview): members of an alliance see
---     who has submitted and aggregate statistics; leaders/officers/admins see
---     the full roster.
+--   * SVS bag privacy: an individual bag is visible ONLY to the submitting
+--     player, the Owner, and the verified R5 leader and authorized R4 officers
+--     of the player's current alliance. Site administrators no longer get
+--     automatic access. Every path is closed: the svs_bags read policy,
+--     administrator bag edits (now Owner only) and the audit log (bag contents
+--     are recorded as Owner-only entries).
+--   * Alliance dashboard: alliance_stats gives every active member of the
+--     alliance the same aggregate statistics (one definition for every view);
+--     alliance_overview gives the roster (full details for leadership).
+--   * Gamer ID correction with compare-and-swap and login consistency checks
+--     (core_svc_correct_gamer_id), plus an Owner check for login mismatches.
 --
--- Additive except: handle_new_auth_user (registration) is replaced with the
--- same rules plus rank/farm; the svs_bags read policy is replaced (adds the
--- alliance-leadership path); core_edit_member_details is recorded exactly as it
--- exists in production (it was created outside the migrations).
+-- Replaced (restored by the rollback script): handle_new_auth_user,
+-- svs_bags_read policy, svs_admin_save_bag, svs_bags_audit.
+-- core_edit_member_details is recorded exactly as it exists in production (it
+-- was created outside the migrations).
 -- =============================================================================
 begin;
 set local lock_timeout = '10s';
@@ -124,15 +131,16 @@ begin
   end if;
 
   if v_kind = 'member' then
-    if nullif(m ->> 'alliance_id', '') is not null then
-      begin
-        v_all := (m ->> 'alliance_id')::uuid;
-      exception when others then
-        perform private.fail('Unknown alliance.');
-      end;
-      if not exists (select 1 from public.core_alliances a where a.id = v_all and a.active) then
-        perform private.fail('Unknown alliance.');
-      end if;
+    if nullif(m ->> 'alliance_id', '') is null then
+      perform private.fail('Choose your alliance.');
+    end if;
+    begin
+      v_all := (m ->> 'alliance_id')::uuid;
+    exception when others then
+      perform private.fail('Choose an active alliance.');
+    end;
+    if not exists (select 1 from public.core_alliances a where a.id = v_all and a.active) then
+      perform private.fail('Choose an active alliance.');
     end if;
     v_rank := m ->> 'game_rank';
     if v_rank is null or v_rank not in ('R5', 'R4', 'R3', 'R2', 'R1') then
@@ -360,7 +368,7 @@ begin
     when new.account_class <> 'state_member' or new.account_status <> 'active' then 'Account no longer active'
     when new.alliance_id is distinct from r.alliance_id then 'Left the alliance'
     when r.role = 'leader' and new.game_rank is distinct from 'R5' then 'No longer rank R5'
-    when r.role = 'officer' and coalesce(new.game_rank, '') not in ('R4', 'R5') then 'Below rank R4'
+    when r.role = 'officer' and new.game_rank is distinct from 'R4' then 'No longer rank R4'
   end;
   if v_why is not null then
     delete from public.core_alliance_roles where user_id = new.user_id;
@@ -372,11 +380,147 @@ create trigger core_profiles_role_autorevoke after update on public.core_profile
   for each row execute function private.alliance_role_autorevoke();
 
 -- -----------------------------------------------------------------------------
--- 6. SVS bag privacy: add the alliance-leadership read path
+-- 6. SVS bag privacy: the player, the Owner, and the alliance's verified R5
+-- leader and authorized R4 officers. Nobody else, administrators included.
 -- -----------------------------------------------------------------------------
+create or replace function private.can_read_bag(p_target uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select (p_target = auth.uid() and private.is_member()) or private.is_owner() or private.can_view_member_bag(p_target)
+$$;
 drop policy svs_bags_read on public.svs_bags;
 create policy svs_bags_read on public.svs_bags for select to authenticated
-  using ((user_id = auth.uid() and private.is_member()) or private.is_admin() or private.can_view_member_bag(user_id));
+  using (private.can_read_bag(user_id));
+
+-- Editing another player's bag reveals and replaces it: Owner only.
+create or replace function public.svs_admin_save_bag(p_event_id uuid, p_user_id uuid, p_submitted jsonb,
+  p_expected_version int, p_reason text)
+returns int language plpgsql security definer set search_path = '' as $$
+declare v_version int;
+begin
+  if not private.is_owner() then perform private.fail('Only the Owner can edit another player''s bag.', '42501'); end if;
+  perform private.require_reason(p_reason);
+  perform private.set_context(p_reason);
+  if p_expected_version is null then
+    if exists (select 1 from public.svs_bags where event_id = p_event_id and user_id = p_user_id) then
+      perform private.fail('conflict: this bag was changed by someone else; reload and try again', 'PT409');
+    end if;
+    insert into public.svs_bags (event_id, user_id, submitted) values (p_event_id, p_user_id, p_submitted)
+      returning version into v_version;
+  else
+    update public.svs_bags set submitted = p_submitted, draft_based_on = submitted_at, version = p_expected_version
+     where event_id = p_event_id and user_id = p_user_id returning version into v_version;
+    if not found then perform private.fail('Bag not found.'); end if;
+  end if;
+  return v_version;
+end $$;
+
+-- Audit: entries that contain bag contents are Owner-only (administrators can
+-- read 'admin' audit entries). Plain submit events stay visible to admins.
+create or replace function private.svs_bags_audit()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare v_other boolean := new.user_id is distinct from auth.uid();
+begin
+  if new.submitted is not null and (tg_op = 'INSERT' or new.submitted is distinct from old.submitted) then
+    perform private.audit('svs', 'bag', new.event_id || ':' || new.user_id,
+      case when tg_op = 'INSERT' or old.submitted is null then 'submit' else 'resubmit' end, 'submitted',
+      case when v_other and tg_op = 'UPDATE' then old.submitted end, case when v_other then new.submitted end,
+      null, case when v_other then 'owner_only' else 'admin' end, null, null, null, new.user_id);
+  end if;
+  return null;
+end $$;
+
+-- Bag submission status for state-wide SVS administration (no contents).
+create or replace function public.svs_bag_status(p_event_id uuid)
+returns table (user_id uuid, bag_status text, submitted_at timestamptz)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not private.is_admin() then perform private.fail('Only administrators can do this.', '42501'); end if;
+  return query select b.user_id, case when b.submitted is not null then 'submitted' else 'draft' end, b.submitted_at
+                 from public.svs_bags b where b.event_id = p_event_id;
+end $$;
+
+-- Estimated bag points: exact port of computeBagPoints (src/lib/svsBag.ts,
+-- State 3929 formulas). Checked against the TypeScript by the equivalence test.
+create or replace function private.bag_num(v jsonb)
+returns numeric language sql immutable set search_path = '' as $$
+  select case jsonb_typeof(v)
+    when 'number'  then (v #>> '{}')::numeric
+    when 'boolean' then case when (v #>> '{}')::boolean then 1 else 0 end
+    when 'string'  then case when btrim(v #>> '{}') = '' then 0
+                             when btrim(v #>> '{}') ~ '^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$' then btrim(v #>> '{}')::numeric
+                             else 0 end
+    else 0 end
+$$;
+create or replace function private.bag_truthy(v jsonb)
+returns boolean language sql immutable set search_path = '' as $$
+  select case jsonb_typeof(v)
+    when 'boolean' then (v #>> '{}')::boolean
+    when 'number'  then (v #>> '{}')::numeric <> 0
+    when 'string'  then (v #>> '{}') <> ''
+    when 'object'  then true
+    when 'array'   then true
+    else false end
+$$;
+create or replace function private.bag_points(p_values jsonb, p_furnace_cap text)
+returns numeric language plpgsql immutable set search_path = '' as $$
+declare
+  v jsonb := coalesce(p_values, '{}'::jsonb);
+  total numeric := private.bag_num(v -> 'sp_general');
+  sel text[] := array[]::text[]; d text; base numeric; extra numeric;
+  raw_d1 numeric := 0; raw_d2 numeric := 0; raw_d3 numeric := 0; budget numeric; e1 numeric; e2 numeric; e3 numeric;
+  c_open boolean; r_open boolean; g numeric; bundles numeric; spins numeric; pts numeric := 0;
+begin
+  if jsonb_typeof(v) <> 'object' then v := '{}'::jsonb; end if;
+  foreach d in array array['d1', 'd2', 'd3'] loop
+    if private.bag_truthy(v -> ('sp_general_use_' || d)) then sel := sel || d; end if;
+  end loop;
+  if total > 0 and cardinality(sel) > 0 then
+    if (v -> 'sp_general_split_even') is distinct from 'false'::jsonb then
+      base := floor(total / cardinality(sel)); extra := total - base * cardinality(sel);
+      foreach d in array sel loop
+        if d = 'd1' then raw_d1 := base + case when extra > 0 then 1 else 0 end;
+        elsif d = 'd2' then raw_d2 := base + case when extra > 0 then 1 else 0 end;
+        else raw_d3 := base + case when extra > 0 then 1 else 0 end; end if;
+        if extra > 0 then extra := extra - 1; end if;
+      end loop;
+    else
+      if 'd1' = any(sel) then raw_d1 := greatest(0, private.bag_num(v -> 'sp_general_alloc_d1')); end if;
+      if 'd2' = any(sel) then raw_d2 := greatest(0, private.bag_num(v -> 'sp_general_alloc_d2')); end if;
+      if 'd3' = any(sel) then raw_d3 := greatest(0, private.bag_num(v -> 'sp_general_alloc_d3')); end if;
+    end if;
+  end if;
+  budget := total;
+  e1 := least(raw_d1, budget); budget := budget - e1;
+  e2 := least(raw_d2, budget); budget := budget - e2;
+  e3 := least(raw_d3, budget);
+
+  c_open := not (private.bag_truthy(v -> 'd1_furnace') and (v -> 'd1_furnace') = to_jsonb(p_furnace_cap)
+                 and private.bag_truthy(v -> 'd1_war_academy_maxed'));
+  r_open := not (private.bag_truthy(v -> 'd2_war_academy_research_maxed') and private.bag_truthy(v -> 'd2_tech_research_maxed'));
+  if c_open then
+    pts := pts + (private.bag_num(v -> 'd1_construction') + e1) * 30 + private.bag_num(v -> 'd1_fire_crystals') * 2000;
+  end if;
+  pts := pts + private.bag_num(v -> 'd1_charm_guide') * 70 + private.bag_num(v -> 'd1_charm_design') * 70;
+  if r_open then pts := pts + (private.bag_num(v -> 'd2_research') + e2) * 30; end if;
+  pts := pts + private.bag_num(v -> 'd2_fire_crystal_shards') * 1000 + private.bag_num(v -> 'd2_expert_sigils') * 6000
+             + private.bag_num(v -> 'd2_books_of_knowledge') * 60 + private.bag_num(v -> 'd2_hero_rare_shards') * 350
+             + private.bag_num(v -> 'd2_hero_epic_shards') * 1220 + private.bag_num(v -> 'd2_hero_mythic_shards') * 3040
+             + private.bag_num(v -> 'd3_stamina_cans') * 12000;
+  g := private.bag_num(v -> 'd3_lucky_wheels');
+  if g > 0 then
+    bundles := floor(g / 13500);
+    spins := least(bundles * 10 + floor((g - bundles * 13500) / 1500), 150);
+    pts := pts + spins * 8000;
+  end if;
+  pts := pts + (private.bag_num(v -> 'sp_troop_train') + e3) * 30
+             + private.bag_num(v -> 'd4_t1') * 72 + private.bag_num(v -> 'd4_t2') * 71 + private.bag_num(v -> 'd4_t3') * 70
+             + private.bag_num(v -> 'd4_t4') * 67 + private.bag_num(v -> 'd4_t5') * 63 + private.bag_num(v -> 'd4_t6') * 57
+             + private.bag_num(v -> 'd4_t7') * 50 + private.bag_num(v -> 'd4_t8') * 40 + private.bag_num(v -> 'd4_t9') * 30
+             + private.bag_num(v -> 'd5_adv_wild_marks') * 15000 + private.bag_num(v -> 'd5_common_wild_marks') * 1150
+             + private.bag_num(v -> 'd5_mithril') * 144000 + private.bag_num(v -> 'd5_essence_stones') * 4000
+             + private.bag_num(v -> 'd5_widgets') * 8000;
+  return pts;
+end $$;
 
 -- -----------------------------------------------------------------------------
 -- 7. Alliance dashboard data. Leaders, officers, the Owner and administrators
@@ -385,7 +529,8 @@ create policy svs_bags_read on public.svs_bags for select to authenticated
 -- -----------------------------------------------------------------------------
 create or replace function public.alliance_overview(p_alliance_id uuid, p_event_id uuid)
 returns table (user_id uuid, ingame_name text, gamer_id text, game_rank text, farm_account boolean,
-               alliance_role text, account_status text, bag_status text, bag_submitted_at timestamptz, manage text, version int)
+               alliance_role text, account_status text, bag_status text, bag_submitted_at timestamptz, manage text, version int,
+               can_view_bag boolean)
 language plpgsql stable security definer set search_path = '' as $$
 declare v_full boolean := private.is_admin() or private.manages_alliance(p_alliance_id);
 begin
@@ -399,7 +544,8 @@ begin
            case when b.submitted is not null then 'submitted' when b.draft is not null and v_full then 'draft' else 'missing' end,
            b.submitted_at,
            case when v_full then private.member_manage_level(p.user_id) end,
-           case when v_full then p.version end
+           case when v_full then p.version end,
+           b.submitted is not null and v_full and private.can_read_bag(p.user_id)
       from public.core_profiles p
       left join public.core_alliance_roles r on r.user_id = p.user_id and r.alliance_id = p_alliance_id
       left join public.svs_bags b on b.user_id = p.user_id and b.event_id = p_event_id
@@ -408,6 +554,88 @@ begin
             or (v_full and p.account_status = 'pending' and p.requested_alliance_id = p_alliance_id))
        and (v_full or p.account_status = 'active')
      order by p.ingame_name;
+end $$;
+
+-- Aggregate statistics: one definition used by every dashboard view.
+--   active_members  = active State members whose verified alliance is this one
+--   pending_members = pending registrations that requested this alliance
+--   submitted / farm_accounts / est_points count active members only.
+-- Visible to every active member of the alliance, its leadership, the Owner
+-- and administrators (aggregates only, never individual bags).
+create or replace function public.alliance_stats(p_alliance_id uuid, p_event_id uuid)
+returns table (active_members int, pending_members int, bags_submitted int, completion_pct int,
+               farm_accounts int, r4_admins int, est_points numeric)
+language plpgsql stable security definer set search_path = '' as $$
+declare v_cap text;
+begin
+  if not (private.is_admin() or private.manages_alliance(p_alliance_id)
+          or coalesce(private.is_member() and private.my_alliance() = p_alliance_id, false)) then
+    perform private.fail('You can only view your own alliance.', '42501');
+  end if;
+  select max_furnace_level into v_cap from public.core_state_settings;
+  return query
+    with act as (
+      select p.user_id, p.farm_account, b.submitted
+        from public.core_profiles p
+        left join public.svs_bags b on b.user_id = p.user_id and b.event_id = p_event_id
+       where p.account_class = 'state_member' and p.account_status = 'active' and p.alliance_id = p_alliance_id)
+    select (select count(*) from act)::int,
+           (select count(*) from public.core_profiles p where p.account_class = 'state_member'
+              and p.account_status = 'pending' and p.requested_alliance_id = p_alliance_id)::int,
+           (select count(*) from act where submitted is not null)::int,
+           (select case when count(*) = 0 then 0 else round(100.0 * count(*) filter (where submitted is not null) / count(*)) end from act)::int,
+           (select count(*) from act where farm_account)::int,
+           (select count(*) from public.core_alliance_roles r join act on act.user_id = r.user_id
+             where r.role = 'officer' and r.alliance_id = p_alliance_id)::int,
+           coalesce((select sum(private.bag_points(submitted -> 'values', coalesce(v_cap, 'FC10'))) from act where submitted is not null), 0);
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- 7b. Gamer ID correction (Edge Function admin-correct-gamer-id, service role).
+-- Compare-and-swap: the profile must still have p_expected_gamer_id, and the
+-- login must currently match either the expected or the new Gamer ID (so a
+-- correction can never start while another one has left the login and the
+-- profile out of step; the same call also performs the automatic rollback).
+-- -----------------------------------------------------------------------------
+create or replace function public.core_svc_correct_gamer_id(p_actor uuid, p_target uuid,
+  p_expected_gamer_id text, p_new_gamer_id text, p_reason text)
+returns text language plpgsql security definer set search_path = '' as $$
+declare v_domain text; v_cur text; v_email text;
+begin
+  if not private.is_admin_uid(p_actor) then perform private.fail('Only administrators can correct Gamer IDs.', '42501'); end if;
+  if not private.can_act_on_account(p_actor, p_target) then perform private.fail('This account is protected.', '42501'); end if;
+  perform private.require_reason(p_reason);
+  if coalesce(p_new_gamer_id, '') !~ '^[0-9]{1,20}$' then perform private.fail('Gamer ID must be digits only.'); end if;
+  select login_domain into v_domain from public.core_site_settings;
+  select gamer_id into v_cur from public.core_profiles where user_id = p_target for update;
+  if not found then perform private.fail('Account not found.'); end if;
+  if v_cur is distinct from p_expected_gamer_id then
+    perform private.fail('conflict: this Gamer ID was changed by someone else; reload and try again', 'PT409');
+  end if;
+  if p_new_gamer_id = v_cur then perform private.fail('That is already the Gamer ID.'); end if;
+  select lower(email) into v_email from auth.users where id = p_target for update;
+  if v_email is null or v_email not in (v_cur || '@' || v_domain, p_new_gamer_id || '@' || v_domain) then
+    perform private.fail('The login and Gamer ID of this account do not match; the Owner must review it first.', 'PT409');
+  end if;
+  if exists (select 1 from public.core_profiles where gamer_id = p_new_gamer_id)
+     or exists (select 1 from auth.users where lower(email) = p_new_gamer_id || '@' || v_domain and id <> p_target) then
+    perform private.fail('That Gamer ID is already registered.');
+  end if;
+  perform private.set_context(p_reason);
+  update public.core_profiles set gamer_id = p_new_gamer_id, version = version where user_id = p_target;
+  return p_new_gamer_id || '@' || v_domain;
+end $$;
+
+-- Owner check: accounts whose login does not match their Gamer ID.
+create or replace function public.core_login_mismatches()
+returns table (user_id uuid, gamer_id text, login text)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not private.is_owner() then perform private.fail('Only the Owner can do this.', '42501'); end if;
+  return query select p.user_id, p.gamer_id, u.email::text
+    from public.core_profiles p join auth.users u on u.id = p.user_id
+    cross join public.core_site_settings s
+   where lower(u.email) is distinct from p.gamer_id || '@' || s.login_domain;
 end $$;
 
 -- -----------------------------------------------------------------------------
@@ -421,12 +649,18 @@ create policy alliance_roles_read on public.core_alliance_roles for select to au
          or (private.is_member() and alliance_id = private.my_alliance()));
 
 revoke execute on function private.my_alliance_role(), private.manages_alliance(uuid), private.can_view_member_bag(uuid),
-  private.member_manage_level(uuid), private.alliance_role_autorevoke() from public, anon, authenticated, service_role;
+  private.can_read_bag(uuid), private.member_manage_level(uuid), private.alliance_role_autorevoke(),
+  private.bag_num(jsonb), private.bag_truthy(jsonb), private.bag_points(jsonb, text)
+  from public, anon, authenticated, service_role;
 grant execute on function private.my_alliance_role(), private.manages_alliance(uuid), private.can_view_member_bag(uuid),
-  private.member_manage_level(uuid) to authenticated;
+  private.can_read_bag(uuid), private.member_manage_level(uuid) to authenticated;
 revoke execute on function public.core_manage_member(uuid, int, jsonb), public.core_set_alliance_role(uuid, text),
-  public.alliance_overview(uuid, uuid) from public, anon;
+  public.alliance_overview(uuid, uuid), public.alliance_stats(uuid, uuid), public.svs_bag_status(uuid),
+  public.core_login_mismatches(), public.core_svc_correct_gamer_id(uuid, uuid, text, text, text)
+  from public, anon, authenticated, service_role;
 grant execute on function public.core_manage_member(uuid, int, jsonb), public.core_set_alliance_role(uuid, text),
-  public.alliance_overview(uuid, uuid) to authenticated;
+  public.alliance_overview(uuid, uuid), public.alliance_stats(uuid, uuid), public.svs_bag_status(uuid),
+  public.core_login_mismatches() to authenticated;
+grant execute on function public.core_svc_correct_gamer_id(uuid, uuid, text, text, text) to service_role;
 
 commit;

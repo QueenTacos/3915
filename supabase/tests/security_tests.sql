@@ -53,7 +53,8 @@ language sql security definer as $$
   insert into auth.users (email, raw_user_meta_data)
   values (p_gamer || '@login.state3915-test.gg',
           jsonb_build_object('gamer_id', p_gamer, 'signup_kind', p_kind, 'ingame_name', p_name, 'current_state', p_state)
-          || case when p_kind = 'member' then '{"game_rank": "R1", "farm_account": "false"}'::jsonb else '{}'::jsonb end);
+          || case when p_kind = 'member' then jsonb_build_object('game_rank', 'R1', 'farm_account', 'false',
+               'alliance_id', (select id from public.core_alliances where active order by tag limit 1)) else '{}'::jsonb end);
 $$;
 
 create function test.ver(p_app uuid) returns int language sql security definer as $$
