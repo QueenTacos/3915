@@ -23,6 +23,12 @@ export function AdminSvs({ section }: { section: SvsSection }) {
   const [alliances, setAlliances] = useState<{ id: string; tag: string }[]>([]);
   const [subs, setSubs] = useState<SubRow[]>([]); const [sigs, setSigs] = useState<SigRow[]>([]); const [editBag, setEditBag] = useState("");
   const [status, setStatus] = useState<Record<string, string>>({}); const { isOwner } = useAuth();
+  // The state-wide optimizer must never run on partial bag data: Owner only, and
+  // only when every submitted bag (per the database's status list) was loaded.
+  const submittedCount = Object.values(status).filter((v) => v === "submitted").length;
+  const loadedCount = subs.filter((b) => b.submitted).length;
+  const optimizeBlocked = !isOwner ? "the state-wide optimizer is limited to the Owner."
+    : submittedCount !== loadedCount ? `only ${loadedCount} of ${submittedCount} submitted bags could be loaded. Reload the page and try again.` : "";
   const [members, setMembers] = useState<{ user_id: string; ingame_name: string; gamer_id: string; alliance_id: string | null }[]>([]);
   const [player, setPlayer] = useState("");
   const [note, setNote] = useState<{ note: string; version: number } | null>(null);
@@ -127,9 +133,9 @@ export function AdminSvs({ section }: { section: SvsSection }) {
       </div>}
       {cur && section === "appointments" && <>
         <h2>{cur.title}</h2>
-        {!isOwner && <p className="muted">The optimizer can only use bags you are entitled to see. For the full state-wide schedule, the Owner should run it.</p>}
+        {optimizeBlocked && <p className="muted">⚡ Optimizer unavailable: {optimizeBlocked}</p>}
         <AdminSchedule eventId={cur.id} open={cur.status === "scheduled" || cur.status === "active"}
-          members={schedMembers} subs={schedSubs} allianceOf={allianceOf} stateNumber={settings?.state_number ?? 3915} />
+          members={schedMembers} subs={schedSubs} allianceOf={allianceOf} stateNumber={settings?.state_number ?? 3915} optimizeBlocked={optimizeBlocked} />
       </>}
       {editBag && cur && <Modal title={`Bag — ${members.find((m) => m.user_id === editBag)?.ingame_name ?? ""}`} onClose={() => setEditBag("")}>
         <BagWizard eventId={cur.id} userId={editBag} open={false} adminEdit onDone={() => { setEditBag(""); loadPlayer(); }} />

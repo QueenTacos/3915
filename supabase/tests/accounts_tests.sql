@@ -71,7 +71,9 @@ select test.throws($$select public.core_manage_member(test.uid('6103'), test.pve
 select test.throws($$select public.core_manage_member(test.uid('6104'), test.pver('6104'), '{"ingame_name":"x"}')$$, '%permission%', 'H3 Officer cannot manage another R4');
 select test.throws($$select public.core_manage_member(test.uid('6101'), test.pver('6101'), '{"ingame_name":"x"}')$$, '%permission%', 'H4 Officer cannot manage the R5');
 select test.throws($$select public.core_manage_member(test.uid('6201'), test.pver('6201'), '{"ingame_name":"x"}')$$, '%permission%', 'H5 Officer cannot manage another alliance');
-select test.throws($$select public.core_manage_member(test.uid('6103'), test.pver('6103'), '{"alliance_id":"00000000-0000-0000-0000-000000000000"}')$$, '%only remove%', 'H6 Officer cannot move members to another alliance');
+select test.throws($$select public.core_manage_member(test.uid('6103'), test.pver('6103'), '{"alliance_id":"00000000-0000-0000-0000-000000000000"}')$$, '%Only the Owner, administrators%', 'H6 Officer cannot move members to another alliance');
+select test.throws($$select public.core_manage_member(test.uid('6103'), test.pver('6103'), '{"alliance_id":null}')$$, '%Only the Owner, administrators%', 'H6b Officer cannot remove members from the alliance');
+select test.runs($$select public.core_manage_member(test.uid('6103'), test.pver('6103'), '{"farm_account":true}')$$, 'H6c Officer can still edit an R3 member''s details');
 select test.throws($$select public.core_manage_member(test.uid('6103'), test.pver('6103'), '{"current_state":1}')$$, '%Only administrators%', 'H7 Officer cannot change state');
 select test.throws($$select public.core_manage_member(test.uid('6103'), 1, '{"ingame_name":"x"}')$$, 'conflict%', 'H8 Stale version rejected');
 select test.login('6101');   -- verified R5
@@ -177,6 +179,77 @@ select test.login('6201'); select test.throws($$select * from public.alliance_st
 select test.login('6105'); select test.throws($$select * from public.alliance_stats(test.cal('AAA'), test.id('svs'))$$, '%own alliance%', 'S10 Pending member cannot see statistics');
 reset role; set role anon;
 select test.throws($$select * from public.alliance_stats(test.cal('AAA'), test.id('svs'))$$, '%permission denied%', 'S11 Visitors cannot see statistics');
+reset role;
+
+-- Pending members never appear in a regular member's roster --------------------------
+set role authenticated; select test.login('5002');
+select test.ok((select count(*) from public.alliance_overview(test.cal('AAA'), test.id('svs')) where ingame_name = 'PendingAAA') = 0, 'P1 Regular member roster excludes pending registrations');
+select test.login('6101');
+select test.ok((select count(*) from public.alliance_overview(test.cal('AAA'), test.id('svs')) where ingame_name = 'PendingAAA' and account_status = 'pending') = 1, 'P2 Leader roster lists the pending registration separately (status pending)');
+reset role;
+
+-- Registration approvals ----------------------------------------------------------------
+set role authenticated; select test.login('1000'); select public.core_set_registration_open(true); reset role;
+select test.reg('6301', 'ApplicantA', 'R3', 'false', 'AAA');
+select test.reg('6302', 'ApplicantB', 'R2', 'false', 'AAA');
+select test.reg('6303', 'ApplicantBBB', 'R2', 'false', 'BBB');
+select test.reg('6304', 'ApplicantC', 'R1', 'true', 'AAA');
+select test.reg('6305', 'NewOfficer', 'R4', 'false', 'AAA');
+select test.reg('6306', 'UnverifiedR5', 'R5', 'false', 'AAA');
+select test.reg('6307', 'ApplicantD', 'R1', 'false', 'AAA');
+set role authenticated; select test.login('1000');
+select public.core_set_registration_open(false);
+select public.core_decide_member(test.uid(g), true, test.pver(g), test.cal('AAA')) from (values ('6305'), ('6306')) v(g);
+select public.core_set_alliance_role(test.uid('6305'), 'officer');
+select test.login('6305');
+select test.throws($$select public.core_decide_member(test.uid('6301'), true, test.pver('6301'))$$, '%verified R5%', 'D1 Authorized R4 cannot approve registrations');
+select test.throws($$select public.core_decide_member(test.uid('6301'), false, test.pver('6301'), null, 'Not in our alliance roster')$$, '%verified R5%', 'D2 Authorized R4 cannot reject registrations');
+select test.login('6306');
+select test.throws($$select public.core_decide_member(test.uid('6301'), true, test.pver('6301'))$$, '%verified R5%', 'D3 Unverified R5 cannot approve registrations');
+select test.login('5002');
+select test.throws($$select public.core_decide_member(test.uid('6301'), true, test.pver('6301'))$$, '%verified R5%', 'D4 Regular member cannot approve registrations');
+select test.login('6101');
+select test.throws($$select public.core_decide_member(test.uid('6303'), true, test.pver('6303'))$$, '%verified R5%', 'D5 Verified R5 cannot approve another alliance''s registration');
+select test.throws($$select public.core_decide_member(test.uid('6301'), true, test.pver('6301'), test.cal('BBB'))$$, '%own alliance%', 'D6 Verified R5 cannot approve into another alliance');
+select test.runs($$select public.core_decide_member(test.uid('6301'), true, test.pver('6301'))$$, 'D7 Verified R5 approves a registration for their alliance');
+select test.throws($$select public.core_decide_member(test.uid('6302'), false, test.pver('6302'))$$, '%reason%', 'D8 Rejection requires a reason');
+select test.runs($$select public.core_decide_member(test.uid('6302'), false, test.pver('6302'), null, 'Not a member of our alliance')$$, 'D9 Verified R5 rejects a registration for their alliance');
+select test.throws($$select public.core_decide_member(test.uid('6301'), true, test.pver('6301'))$$, '%Only pending%', 'D10 Decided registrations cannot be decided again');
+reset role;
+select test.ok((select account_status = 'active' and alliance_id = test.cal('AAA') and approved_by = test.uid('6101') from public.core_profiles where gamer_id = '6301'), 'D11 Approved into the leader''s alliance, approver recorded');
+select test.ok((select account_status = 'rejected' from public.core_profiles where gamer_id = '6302'), 'D12 Rejected registration recorded');
+select test.ok(test.role('6301') is null and test.role('6306') is null, 'D13 Approval never grants leadership or R4 privileges');
+select test.ok((select count(*) from public.core_audit_log where affected_user_id = test.uid('6301') and field = 'account_status' and reason = 'Registration approved (alliance R5)') = 1, 'D14 Leader approval audited automatically');
+select test.ok((select count(*) from public.core_audit_log where affected_user_id = test.uid('6302') and field = 'account_status' and reason = 'Not a member of our alliance') = 1, 'D15 Leader rejection audited with its reason');
+set role authenticated; select test.login('2001');
+select test.runs($$select public.core_decide_member(test.uid('6303'), true, test.pver('6303'), test.cal('BBB'))$$, 'D16 Administrator approves for any alliance');
+select test.login('1000');
+select test.runs($$select public.core_decide_member(test.uid('6304'), true, test.pver('6304'), test.cal('AAA'))$$, 'D17 Owner approves for any alliance');
+reset role; set role anon;
+select test.throws($$select public.core_decide_member(test.uid('6307'), true, 1)$$, '%permission denied%', 'D18 Visitors cannot decide registrations');
+reset role;
+select test.ok((select count(*) from public.core_audit_log where affected_user_id in (test.uid('6303'), test.uid('6304')) and field = 'account_status' and reason = 'Registration approved') = 2, 'D19 Administrator and Owner approvals audited automatically');
+
+-- Historical audit entries with bag contents are Owner-only ---------------------------
+insert into public.core_audit_log (module, actor_role, entity_type, entity_id, action, field, old_value, new_value, reason, visibility)
+values ('svs', 'admin', 'bag', 'historic', 'resubmit', 'submitted', '{"values":{"d5_mithril":3}}', '{"values":{"d5_mithril":4}}', 'Old entry before migration 9', 'admin');
+set role authenticated; select test.login('2001');
+select test.ok(test.n($$select 1 from public.core_audit_log where entity_id = 'historic'$$) = 0, 'A1 Administrators cannot read older audit entries with bag contents');
+select test.ok(test.n($$select 1 from public.core_audit_log where visibility = 'admin'$$) > 0, 'A2 Administrators still read the rest of the audit log');
+select test.login('1000');
+select test.ok(test.n($$select 1 from public.core_audit_log where entity_id = 'historic'$$) = 1, 'A3 Owner reads every audit entry');
+reset role;
+
+-- The Owner has no unintended restrictions ---------------------------------------------
+set role authenticated; select test.login('1000');
+select test.ok((select bool_and(gamer_id is not null and manage = 'admin') from public.alliance_overview(test.cal('BBB'), test.id('svs'))), 'OW1 Owner sees and manages every alliance roster');
+select test.ok(test.n($$select 1 from public.svs_bags$$) = (select count(*) from public.svs_bag_status(test.id('svs'))), 'OW2 Owner reads every bag');
+select test.runs($$select public.core_manage_member(test.uid('6304'), test.pver('6304'), '{"game_rank":"R5","farm_account":false}')$$, 'OW3 Owner sets any rank, including R5');
+select test.runs($$select public.core_manage_member(test.uid('6304'), test.pver('6304'), '{"alliance_id":null}')$$, 'OW4 Owner removes a member from an alliance');
+select test.runs($$select public.core_manage_member(test.uid('6304'), test.pver('6304'), jsonb_build_object('alliance_id', test.cal('BBB')))$$, 'OW5 Owner moves a member to any alliance');
+select test.runs($$select public.core_set_alliance_role(test.uid('6305'), null)$$, 'OW6 Owner revokes any R4 privilege');
+select test.runs($$select * from public.core_login_mismatches()$$, 'OW7 Owner runs the login consistency check');
+select test.runs($$select * from public.alliance_stats(test.cal('BBB'), test.id('svs'))$$, 'OW8 Owner sees any alliance''s statistics');
 reset role;
 
 -- Automatic revocation ------------------------------------------------------------------

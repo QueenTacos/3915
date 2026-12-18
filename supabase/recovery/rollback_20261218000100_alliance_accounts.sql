@@ -1,8 +1,9 @@
 -- State 3915: ROLLBACK for 20261218000100_alliance_accounts.sql.
 -- Run only if the post-install check fails or the release must be undone.
 -- Removes alliance roles, game rank and farm status (that data is lost) and the
--- new functions; restores the previous registration function, SVS bag read
--- policy, administrator bag edit and bag audit exactly as before.
+-- new functions; restores the previous registration and approval functions,
+-- SVS bag read and audit read policies, administrator bag edit and bag audit
+-- exactly as before.
 -- Keeps core_edit_member_details (it existed before this migration).
 begin;
 set local lock_timeout = '10s';
@@ -15,6 +16,9 @@ drop function if exists public.core_svc_correct_gamer_id(uuid, uuid, text, text,
 drop function if exists public.core_manage_member(uuid, int, jsonb);
 drop function if exists public.core_set_alliance_role(uuid, text);
 drop function if exists private.alliance_role_autorevoke();
+drop policy if exists audit_read on public.core_audit_log;
+create policy audit_read on public.core_audit_log for select to authenticated
+  using (private.is_owner() or (visibility = 'admin' and private.is_admin()));
 drop policy if exists svs_bags_read on public.svs_bags;
 create policy svs_bags_read on public.svs_bags for select to authenticated
   using ((user_id = auth.uid() and private.is_member()) or private.is_admin());
@@ -146,6 +150,32 @@ begin
     case v_kind when 'member' then 'pending'      else 'active'          end::public.core_account_status);
 
   return new;
+end $$;
+
+create or replace function public.core_decide_member(p_user_id uuid, p_approve boolean, p_expected_version int,
+  p_alliance_id uuid default null, p_reason text default null)
+returns void language plpgsql security definer set search_path = '' as $$
+declare v_p public.core_profiles%rowtype;
+begin
+  perform private.require_account_action(p_user_id);
+  if not p_approve then perform private.require_reason(p_reason); end if;
+  perform private.set_context(p_reason);
+  select * into v_p from public.core_profiles where user_id = p_user_id for update;
+  if v_p.account_class <> 'state_member' or v_p.account_status <> 'pending' then
+    perform private.fail('Only pending State 3915 member registrations can be decided.');
+  end if;
+  if p_approve and p_alliance_id is not null
+     and not exists (select 1 from public.core_alliances a where a.id = p_alliance_id and a.active) then
+    perform private.fail('Unknown or inactive alliance.');
+  end if;
+  update public.core_profiles set
+    account_status = case when p_approve then 'active' else 'rejected' end::public.core_account_status,
+    alliance_id = case when p_approve then p_alliance_id else alliance_id end,
+    approved_at = case when p_approve then now() end,
+    approved_by = case when p_approve then auth.uid() end,
+    status_reason = p_reason, status_changed_at = now(), status_changed_by = auth.uid(),
+    version = p_expected_version
+  where user_id = p_user_id;
 end $$;
 
 revoke update (farm_account) on public.core_profiles from authenticated;

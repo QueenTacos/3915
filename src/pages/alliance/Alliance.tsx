@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase, rpc, errText } from "../../lib/supabase";
 import { useAuth } from "../../lib/auth";
-import { Layout, ErrorLine, Modal } from "../../components/ui";
+import { Layout, ErrorLine, Modal, useReason } from "../../components/ui";
 import { BagWizard } from "../member/SvsBag";
 import { fmtNum } from "../../lib/svsBag";
 
@@ -18,6 +18,8 @@ type Stats = { active_members: number; pending_members: number; bags_submitted: 
 type Ev = { id: string; title: string; status: string };
 const RANKS_FOR: Record<string, string[]> = { admin: ["R5", "R4", "R3", "R2", "R1"], leader: ["R4", "R3", "R2", "R1"], officer: ["R3", "R2", "R1"] };
 const RANK_ORDER: Record<string, number> = { R5: 5, R4: 4, R3: 3, R2: 2, R1: 1 };
+const SORTS: [keyof Row, string][] = [["ingame_name", "Name"], ["gamer_id", "Gamer ID"], ["game_rank", "Rank"], ["farm_account", "Farm"],
+  ["alliance_role", "R4 admin"], ["account_status", "Status"], ["bag_status", "SVS bag"]];
 
 export function AllianceDashboard() {
   const { profile, isAdmin, isOwner, allianceRole } = useAuth();
@@ -26,6 +28,7 @@ export function AllianceDashboard() {
   const [rows, setRows] = useState<Row[]>([]); const [stats, setStats] = useState<Stats | null>(null);
   const [err, setErr] = useState(""); const [sort, setSort] = useState<{ k: keyof Row; asc: boolean }>({ k: "game_rank", asc: false });
   const [edit, setEdit] = useState<Row | null>(null); const [view, setView] = useState<Row | null>(null);
+  const reason = useReason();
 
   useEffect(() => {
     supabase.from("core_alliances").select("id,tag,name").eq("active", true).order("tag").then(({ data }) => {
@@ -61,6 +64,13 @@ export function AllianceDashboard() {
     try { await rpc("core_set_alliance_role", { p_user_id: r.user_id, p_role: role }); await load(); } catch (e) { setErr(errText(e)); } };
   const tag = alliances.find((a) => a.id === al);
   const canGrant = allianceRole === "leader" || isOwner;
+  // Approvals: Owner/administrators for any alliance; the verified R5 for their own.
+  const canDecide = isAdmin || (allianceRole === "leader" && profile?.alliance_id === al);
+  const decide = async (r: Row, approve: boolean, why?: string) => {
+    await rpc("core_decide_member", { p_user_id: r.user_id, p_approve: approve, p_expected_version: r.version,
+      p_alliance_id: approve ? al : null, p_reason: why ?? null });
+    await load();
+  };
   const bagBadge = (s: string) => s === "submitted" ? <span className="badge b-yes">SUBMITTED</span> : s === "draft" ? <span className="badge b-pending">DRAFT</span> : <span className="badge b-no">MISSING</span>;
 
   if (!isAdmin && !profile?.alliance_id) return <Layout><h1>Alliance</h1><div className="card">Your alliance has not been verified yet. An administrator will confirm it.</div></Layout>;
@@ -84,6 +94,11 @@ export function AllianceDashboard() {
         {full && <div className="stat"><b>{stats.pending_members}</b><span>Pending approval</span></div>}
       </div>}
       <p className="muted">Statistics count active members only.{full ? "" : " Individual bag details are visible only to each player and their alliance leadership."}</p>
+      <div className="row mobile-sort">
+        <label>Sort by<select value={sort.k} onChange={(e) => setSort({ k: e.target.value as keyof Row, asc: sort.asc })}>
+          {SORTS.filter(([k]) => full || (k !== "gamer_id" && k !== "account_status")).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+        <button className="secondary" onClick={() => setSort({ ...sort, asc: !sort.asc })}>{sort.asc ? "↑ Ascending" : "↓ Descending"}</button>
+      </div>
       <div className="roster-wrap"><table className="simple roster"><thead><tr>
         {th("ingame_name", "Name")}{full && th("gamer_id", "Gamer ID")}{th("game_rank", "Rank")}{th("farm_account", "Farm")}{th("alliance_role", "R4 admin")}
         {full && th("account_status", "Status")}{th("bag_status", "SVS bag")}{full && <th>Actions</th>}</tr></thead><tbody>
@@ -106,13 +121,20 @@ export function AllianceDashboard() {
       </tbody></table></div>
       {full && pending.length > 0 && <div className="card" style={{ marginTop: 16 }}>
         <h2>Pending approval ({pending.length})</h2>
-        <p className="muted">Registered and requested this alliance. Not counted in the statistics until an administrator approves them.</p>
-        <div className="roster-wrap"><table className="simple roster"><thead><tr><th>Name</th><th>Gamer ID</th><th>Rank</th><th>Farm</th></tr></thead><tbody>
+        <p className="muted">Registered and requested this alliance. Not counted in the statistics until approved.</p>
+        <div className="roster-wrap"><table className="simple roster"><thead><tr><th>Name</th><th>Gamer ID</th><th>Rank</th><th>Farm</th>{canDecide && <th>Decision</th>}</tr></thead><tbody>
           {pending.map((r, i) => <tr key={r.user_id ?? i}><td data-label="Name"><b>{r.ingame_name}</b></td><td data-label="Gamer ID">{r.gamer_id}</td>
-            <td data-label="Rank">{r.game_rank ?? "—"}</td><td data-label="Farm">{r.farm_account ? "Yes" : "No"}</td></tr>)}
+            <td data-label="Rank">{r.game_rank ?? "—"}</td><td data-label="Farm">{r.farm_account ? "Yes" : "No"}</td>
+            {canDecide && <td data-label="Actions" className="row">
+              <button onClick={async () => { if (!confirm(`Approve ${r.ingame_name} into ${tag ? `[${tag.tag}]` : "this alliance"}? No leadership or R4 privileges are granted.`)) return;
+                try { setErr(""); await decide(r, true); } catch (e) { setErr(errText(e)); } }}>Approve</button>
+              <button className="danger" onClick={() => reason.ask(`Reject ${r.ingame_name}`, (why) => decide(r, false, why))}>Reject</button>
+            </td>}</tr>)}
         </tbody></table></div>
+        <p className="muted">Approving places the player in this alliance as a regular member. Leadership and R4 privileges are granted separately.</p>
       </div>}
-      {edit && <EditMember row={edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); }} />}
+      {reason.node}
+      {edit && <EditMember row={edit} canRemove={edit.manage === "admin" || edit.manage === "leader"} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); }} />}
       {view && ev && <Modal title={`Bag — ${view.ingame_name} (view only)`} onClose={() => setView(null)}>
         <BagWizard eventId={ev} userId={view.user_id!} open={false} />
       </Modal>}
@@ -120,7 +142,7 @@ export function AllianceDashboard() {
   );
 }
 
-function EditMember({ row, onClose, onSaved }: { row: Row; onClose: () => void; onSaved: () => void }) {
+function EditMember({ row, canRemove, onClose, onSaved }: { row: Row; canRemove: boolean; onClose: () => void; onSaved: () => void }) {
   const [f, setF] = useState({ name: row.ingame_name, rank: row.game_rank ?? "", farm: row.farm_account });
   const [err, setErr] = useState("");
   const ranks = RANKS_FOR[row.manage ?? ""] ?? [];
@@ -144,6 +166,6 @@ function EditMember({ row, onClose, onSaved }: { row: Row; onClose: () => void; 
     <p className="muted">Changes are recorded in the audit history automatically. An R4 administrator whose rank changes from R4 loses the privilege.</p>
     <ErrorLine e={err} />
     <div className="row"><button onClick={() => save()}>Save changes</button>
-      <button className="danger" onClick={() => { if (confirm(`Remove ${row.ingame_name} from the alliance? Their website account is kept.`)) save({ alliance_id: null }); }}>Remove from alliance</button></div>
+      {canRemove && <button className="danger" onClick={() => { if (confirm(`Remove ${row.ingame_name} from the alliance? Their website account is kept.`)) save({ alliance_id: null }); }}>Remove from alliance</button>}</div>
   </Modal>;
 }

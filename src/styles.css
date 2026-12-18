@@ -177,3 +177,5 @@ fieldset:disabled{ opacity:.75; }
   table.roster td[data-label="Actions"]{ flex-wrap:wrap; justify-content:flex-start; padding-top:8px; }
   table.roster td[data-label="Actions"]::before{ display:none; }
 }
+.mobile-sort{ display:none; }
+@media (max-width:640px){ .mobile-sort{ display:flex; align-items:flex-end; gap:8px; margin:8px 0; } .mobile-sort label{ flex:1; } }

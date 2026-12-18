@@ -37,6 +37,13 @@ select check_name, case when ok then 'OK' else 'FAIL' end as result, detail from
     pg_get_functiondef('public.svs_admin_save_bag(uuid,uuid,jsonb,integer,text)'::regprocedure) like '%private.is_owner()%', ''
   union all select 11, 'Bag contents in the audit log are Owner-only',
     pg_get_functiondef('private.svs_bags_audit()'::regprocedure) like '%owner_only%', ''
+  union all select 17, 'Older audit entries with bag contents are Owner-only',
+    exists(select 1 from pg_policies where tablename = 'core_audit_log' and policyname = 'audit_read' and qual like '%entity_type%bag%'), ''
+  union all select 18, 'Verified R5 approvals for own alliance; no privilege granted',
+    pg_get_functiondef('public.core_decide_member(uuid,boolean,integer,uuid,text)'::regprocedure) like '%my_alliance_role()%'
+    and pg_get_functiondef('public.core_decide_member(uuid,boolean,integer,uuid,text)'::regprocedure) not like '%core_alliance_roles%', ''
+  union all select 19, 'R4 officers cannot remove members',
+    pg_get_functiondef('public.core_manage_member(uuid,integer,jsonb)'::regprocedure) like '%verified R5 can remove members%', ''
   union all select 12, 'Registration requires an alliance',
     pg_get_functiondef('private.handle_new_auth_user()'::regprocedure) like '%Choose your alliance%', ''
   union all select 13, 'Bag points formula (Mithril + 2 Charm Guides = 144,140)',

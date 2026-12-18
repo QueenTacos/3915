@@ -19,6 +19,11 @@
 --     automatic access. Every path is closed: the svs_bags read policy,
 --     administrator bag edits (now Owner only) and the audit log (bag contents
 --     are recorded as Owner-only entries).
+--   * Registration approvals: the Owner and administrators for any alliance;
+--     the verified R5 leader for registrations requesting their own alliance.
+--     R4 officers and unverified R5s cannot. Approval never grants privileges.
+--   * Removing a member from an alliance: Owner, administrators and the
+--     verified R5 only (R4 officers may edit R3–R1 details but not remove).
 --   * Alliance dashboard: alliance_stats gives every active member of the
 --     alliance the same aggregate statistics (one definition for every view);
 --     alliance_overview gives the roster (full details for leadership).
@@ -26,7 +31,8 @@
 --     (core_svc_correct_gamer_id), plus an Owner check for login mismatches.
 --
 -- Replaced (restored by the rollback script): handle_new_auth_user,
--- svs_bags_read policy, svs_admin_save_bag, svs_bags_audit.
+-- core_decide_member, svs_bags_read and audit_read policies,
+-- svs_admin_save_bag, svs_bags_audit.
 -- core_edit_member_details is recorded exactly as it exists in production (it
 -- was created outside the migrations).
 -- =============================================================================
@@ -277,7 +283,9 @@ begin
   end if;
   if p_changes ? 'alliance_id' then
     v_all := nullif(p_changes ->> 'alliance_id', '')::uuid;
-    if v_level in ('leader', 'officer') then
+    if v_level = 'officer' then
+      perform private.fail('Only the Owner, administrators and the alliance''s verified R5 can remove members.', '42501');
+    elsif v_level = 'leader' then
       if v_all is not null then perform private.fail('Alliance leadership can only remove members from the alliance.', '42501'); end if;
     elsif v_level <> 'admin' then
       perform private.fail('Alliance membership is verified by administrators.', '42501');
@@ -429,6 +437,15 @@ begin
   return null;
 end $$;
 
+-- Audit log: entries that contain bag contents are Owner-only, including any
+-- written before this migration (the audit log itself is append-only, so the
+-- read policy enforces it rather than rewriting history).
+drop policy audit_read on public.core_audit_log;
+create policy audit_read on public.core_audit_log for select to authenticated
+  using (private.is_owner()
+         or (visibility = 'admin' and private.is_admin()
+             and not (entity_type = 'bag' and (old_value is not null or new_value is not null))));
+
 -- Bag submission status for state-wide SVS administration (no contents).
 create or replace function public.svs_bag_status(p_event_id uuid)
 returns table (user_id uuid, bag_status text, submitted_at timestamptz)
@@ -554,6 +571,50 @@ begin
             or (v_full and p.account_status = 'pending' and p.requested_alliance_id = p_alliance_id))
        and (v_full or p.account_status = 'active')
      order by p.ingame_name;
+end $$;
+
+-- Registration approvals. Owner/administrators: any alliance (as before).
+-- Verified R5 leader: registrations requesting their own alliance; approval
+-- places the member in that alliance only. R4 officers and unverified R5s
+-- cannot decide. No privilege is ever granted by approval. Every decision is
+-- audited by the profile audit trigger (status, alliance, approver, reason).
+create or replace function public.core_decide_member(p_user_id uuid, p_approve boolean, p_expected_version int,
+  p_alliance_id uuid default null, p_reason text default null)
+returns void language plpgsql security definer set search_path = '' as $$
+declare v_p public.core_profiles%rowtype; v_leader boolean := false; v_my uuid;
+begin
+  if private.is_admin() then
+    perform private.require_account_action(p_user_id);
+  else
+    select m.alliance_id into v_my from private.my_alliance_role() m where m.role = 'leader';
+    if v_my is null or not exists (select 1 from public.core_profiles where user_id = p_user_id and requested_alliance_id = v_my) then
+      perform private.fail('Only administrators or the verified R5 of the requested alliance can decide this registration.', '42501');
+    end if;
+    if p_approve and p_alliance_id is not null and p_alliance_id <> v_my then
+      perform private.fail('You can only approve members into your own alliance.', '42501');
+    end if;
+    v_leader := true;
+  end if;
+  if not p_approve then perform private.require_reason(p_reason); end if;
+  perform private.set_context(coalesce(nullif(btrim(coalesce(p_reason, '')), ''),
+    case when p_approve then 'Registration approved' else 'Registration rejected' end
+    || case when v_leader then ' (alliance R5)' else '' end));
+  select * into v_p from public.core_profiles where user_id = p_user_id for update;
+  if v_p.account_class <> 'state_member' or v_p.account_status <> 'pending' then
+    perform private.fail('Only pending State 3915 member registrations can be decided.');
+  end if;
+  if p_approve and p_alliance_id is not null
+     and not exists (select 1 from public.core_alliances a where a.id = p_alliance_id and a.active) then
+    perform private.fail('Unknown or inactive alliance.');
+  end if;
+  update public.core_profiles set
+    account_status = case when p_approve then 'active' else 'rejected' end::public.core_account_status,
+    alliance_id = case when p_approve then case when v_leader then v_my else p_alliance_id end else alliance_id end,
+    approved_at = case when p_approve then now() end,
+    approved_by = case when p_approve then auth.uid() end,
+    status_reason = p_reason, status_changed_at = now(), status_changed_by = auth.uid(),
+    version = p_expected_version
+  where user_id = p_user_id;
 end $$;
 
 -- Aggregate statistics: one definition used by every dashboard view.

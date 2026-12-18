@@ -10,7 +10,7 @@ import {
 
 type DayRow = { day: string; published: boolean; version: number };
 
-export function AdminSchedule({ eventId, open, members, subs, allianceOf, stateNumber }: { eventId: string; open: boolean; members: SlotMember[]; subs: Record<string, BagDoc>; allianceOf: Record<string, string>; stateNumber: number }) {
+export function AdminSchedule({ eventId, open, members, subs, allianceOf, stateNumber, optimizeBlocked }: { eventId: string; open: boolean; members: SlotMember[]; subs: Record<string, BagDoc>; allianceOf: Record<string, string>; stateNumber: number; optimizeBlocked?: string }) {
   const [exporting, setExporting] = useState(false); const [exportMsg, setExportMsg] = useState("");
   const [day, setDay] = useState(SCHEDULE_DAYS[0]);
   const [schedule, setSchedule] = useState<Schedule | null>(null); const [days, setDays] = useState<DayRow[]>([]);
@@ -62,7 +62,7 @@ export function AdminSchedule({ eventId, open, members, subs, allianceOf, stateN
       <div className="planner-header" style={{ flexWrap: "wrap", gap: 8 }}>
         <div><strong>svs_schedule</strong><span className="eyebrow"> · POSITION APPOINTMENTS</span></div>
         <div className="row">
-          <button disabled={ro || busy || unsaved} onClick={() => commit(optimizeScheduleForDay(ctx, day))}>⚡ OPTIMIZE THIS DAY</button>
+          <button disabled={ro || busy || unsaved || !!optimizeBlocked} title={optimizeBlocked} onClick={() => { if (!optimizeBlocked) commit(optimizeScheduleForDay(ctx, day)); }}>⚡ OPTIMIZE THIS DAY</button>
           <button className="secondary" disabled={ro || busy || unsaved} onClick={() => commit(resetScheduleForDay(ctx, day))}>RESET THIS DAY</button>
           <button className="secondary" onClick={() => { if (!isPublished) setExportMsg("This day must be published before exporting"); else { setExportMsg(""); setExporting(true); } }}>EXPORT DAY</button>
         </div>
