@@ -97,6 +97,7 @@ type P = { user_id: string; gamer_id: string; ingame_name: string; current_state
 
 export function Members() {
   const [rows, setRows] = useState<P[]>([]); const [al, setAl] = useState<{ id: string; tag: string; name: string }[]>([]);
+  const [sort, setSort] = useState<{ key: string; asc: boolean }>({ key: "registered", asc: false });
   const [q, setQ] = useState(""); const [err, setErr] = useState(""); const [temp, setTemp] = useState("");
   const [approve, setApprove] = useState<{ p: P; alliance: string } | null>(null);
   const reason = useReason();
@@ -114,13 +115,15 @@ export function Members() {
       body: JSON.stringify({ targetUserId: p.user_id }) });
     const b = await res.json(); if (!res.ok) setErr(b.error); else setTemp(`${p.ingame_name}: ${b.temporaryPassword}`);
   };
-  const shown = rows.filter((r) => !q || r.gamer_id.includes(q) || r.ingame_name.toLowerCase().includes(q.toLowerCase()));
+  const sortValue = (p: P, key: string) => ({name:p.ingame_name, gamer:p.gamer_id, type:p.account_class, status:p.account_status, alliance:tag(p.alliance_id || p.requested_alliance_id) || p.alliance_text || "", registered:p.created_at} as Record<string,string>)[key] || "";
+  const shown = rows.filter((r) => !q || r.gamer_id.includes(q) || r.ingame_name.toLowerCase().includes(q.toLowerCase())).sort((a,b) => sortValue(a,sort.key).localeCompare(sortValue(b,sort.key), undefined, {numeric:true}) * (sort.asc ? 1 : -1));
+  const heading = (key:string,label:string) => <th aria-sort={sort.key === key ? (sort.asc ? "ascending" : "descending") : "none"}><button className="secondary" onClick={() => setSort({key,asc:sort.key === key ? !sort.asc : true})}>{label}{sort.key === key ? (sort.asc ? " ↑" : " ↓") : " ↕"}</button></th>;
   return (
     <AdminShell>
       <h1>Members and accounts</h1>
       <div className="toolbar"><input placeholder="Search Gamer ID or name" value={q} onChange={(e) => setQ(e.target.value)} /></div>
       <ErrorLine e={err} />{temp && <p className="ok">Temporary password (share privately, shown once): <b>{temp}</b></p>}
-      <table className="simple"><thead><tr><th>Name</th><th>Gamer ID</th><th>Type</th><th>Status</th><th>Alliance</th><th>Registered</th><th>Actions</th></tr></thead><tbody>
+      <table className="simple"><thead><tr>{heading("name","Name")}{heading("gamer","Gamer ID")}{heading("type","Type")}{heading("status","Status")}{heading("alliance","Alliance")}{heading("registered","Registered")}<th>Actions</th></tr></thead><tbody>
         {shown.map((p) => (
           <tr key={p.user_id}>
             <td>{p.ingame_name}</td><td>{p.gamer_id}</td><td>{p.account_class === "state_member" ? "Member" : "Leader"}</td><td>{p.account_status}</td>
