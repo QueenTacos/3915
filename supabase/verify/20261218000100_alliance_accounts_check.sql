@@ -44,8 +44,8 @@ select check_name, case when ok then 'OK' else 'FAIL' end as result, detail from
     pg_get_functiondef('public.svs_admin_save_bag(uuid,uuid,jsonb,integer,text)'::regprocedure) like '%private.is_owner()%', ''
   union all select 11, 'Bag contents in the audit log are Owner-only',
     pg_get_functiondef('private.svs_bags_audit()'::regprocedure) like '%owner_only%', ''
-  union all select 17, 'Older audit entries with bag contents are Owner-only',
-    exists(select 1 from pg_policies where tablename = 'core_audit_log' and policyname = 'audit_read' and qual like '%entity_type%bag%'), ''
+  union all select 17, 'Audit entries with bag contents (current and older bag systems) are Owner-only',
+    exists(select 1 from pg_policies where tablename = 'core_audit_log' and policyname = 'audit_read' and qual like '%bag_item%'), ''
   union all select 18, 'Verified R5 approvals for own alliance; no privilege granted',
     pg_get_functiondef('public.core_decide_member(uuid,boolean,integer,uuid,text)'::regprocedure) like '%my_alliance_role()%'
     and pg_get_functiondef('public.core_decide_member(uuid,boolean,integer,uuid,text)'::regprocedure) not like '%core_alliance_roles%', ''
@@ -60,6 +60,9 @@ select check_name, case when ok then 'OK' else 'FAIL' end as result, detail from
   union all select 22, 'Gamer ID endpoint functions: service role only; recovery: SQL Editor only',
     has_function_privilege('service_role', 'public.core_svc_gamer_id_state(uuid,uuid)', 'execute')
     and not has_function_privilege('authenticated', 'public.core_svc_gamer_id_state(uuid,uuid)', 'execute')
+    and has_function_privilege('service_role', 'public.core_svc_finish_gamer_id(bigint,text)', 'execute')
+    and not has_function_privilege('authenticated', 'public.core_svc_finish_gamer_id(bigint,text)', 'execute')
+    and not has_function_privilege('anon', 'public.core_svc_finish_gamer_id(bigint,text)', 'execute')
     and not has_function_privilege('anon', 'public.core_svc_gamer_id_state(uuid,uuid)', 'execute')
     and not has_function_privilege('authenticated', 'private.owner_resolve_login_mismatch(uuid,text)', 'execute')
     and not has_function_privilege('service_role', 'private.owner_resolve_login_mismatch(uuid,text)', 'execute'), ''
@@ -76,6 +79,12 @@ select check_name, case when ok then 'OK' else 'FAIL' end as result, detail from
     and pg_get_functiondef('public.core_edit_member_details(uuid,integer,text,integer,uuid,text)'::regprocedure) like '%lock_authority%'
     and exists(select 1 from pg_policies where tablename = 'svs_bag_items' and policyname = 'svs_bag_read' and qual like '%can_read_bag%')
     and not has_function_privilege('service_role', 'public.core_svc_authorize_gamer_id_correction(uuid,uuid,text,text)', 'execute'), ''
+  union all select 26, 'R4 officers never manage members with an unassigned rank; admin-leaders cannot place members in their own alliance',
+    pg_get_functiondef('private.member_manage_level(uuid)'::regprocedure) not like '%coalesce(t.game_rank%'
+    and pg_get_functiondef('public.core_manage_member(uuid,integer,jsonb)'::regprocedure) like '%require_neutral_assignment%'
+    and pg_get_functiondef('public.core_decide_member(uuid,boolean,integer,uuid,text)'::regprocedure) like '%require_neutral_assignment%'
+    and pg_get_functiondef('public.core_set_member_alliance(uuid,uuid,integer,text)'::regprocedure) like '%require_neutral_assignment%'
+    and pg_get_functiondef('public.core_edit_member_details(uuid,integer,text,integer,uuid,text)'::regprocedure) like '%require_neutral_assignment%', ''
   union all select 12, 'Registration requires an alliance',
     pg_get_functiondef('private.handle_new_auth_user()'::regprocedure) like '%Choose your alliance%', ''
   union all select 13, 'Bag points formula (Mithril + 2 Charm Guides = 144,140)',

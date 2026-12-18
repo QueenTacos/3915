@@ -413,63 +413,130 @@ select test.ok((select bool_and(pg_get_function_result(p.oid) !~* 'submitted|dra
                  where n.nspname = 'public' and p.proname in ('svs_published_schedule', 'svs_my_appointments', 'svs_schedule_status')),
   'BX13 Schedule endpoints return no bag contents or points');
 
+-- Unassigned rank is never treated as R1 --------------------------------------------------
+set role authenticated; select test.login('1000');
+select public.core_manage_member(test.uid('6301'), test.pver('6301'), '{"game_rank":null}');
+select test.login('6305');
+select test.throws($$select public.core_manage_member(test.uid('6301'), test.pver('6301'), '{"farm_account":true}')$$, '%permission%', 'NR1 R4 cannot manage a member whose rank is unassigned');
+select test.ok((select coalesce(bool_and(manage is null), true) from public.alliance_overview(test.cal('AAA'), test.id('svs')) where gamer_id = '6301'), 'NR2 Roster offers the R4 no management of that member');
+select test.login('6306');
+select test.runs($$select public.core_manage_member(test.uid('6301'), test.pver('6301'), '{"game_rank":"R3"}')$$, 'NR3 The R5 confirms the rank');
+select test.login('6305');
+select test.runs($$select public.core_manage_member(test.uid('6301'), test.pver('6301'), '{"farm_account":false}')$$, 'NR4 Once confirmed as R3, the R4 can manage the member');
+reset role;
+
+-- Older bag system: its audit entries never expose contents to administrators ------------
+set role authenticated; select test.login('2001');
+select test.ok(test.n($$select 1 from public.core_audit_log where entity_type = 'bag_item' and (new_value is not null or old_value is not null)$$) = 0, 'AB1 Administrators cannot read older-bag-system audit contents');
+select test.login('1000');
+select test.ok(test.n($$select 1 from public.core_audit_log where entity_type = 'bag_item' and new_value is not null$$) > 0, 'AB2 The Owner can');
+reset role;
+
+-- An administrator who also holds alliance privileges cannot pull members into that alliance --
+set role authenticated; select test.login('1000'); select public.core_set_registration_open(true); reset role;
+select test.reg('6311', 'WantsBBB', 'R1', 'false', 'BBB');
+set role authenticated; select test.login('1000'); select public.core_set_registration_open(false);
+select public.core_appoint_admin(test.uid('6306'), 'Admin-leader overlap test');
+select test.login('6306');
+select test.throws($$select public.core_manage_member(test.uid('6201'), test.pver('6201'), jsonb_build_object('alliance_id', test.cal('AAA')))$$, '%Only the Owner can place%', 'NA1 Admin-leader cannot move a member into own alliance (member edit)');
+select test.throws($$select public.core_set_member_alliance(test.uid('6201'), test.cal('AAA'), test.pver('6201'), 'Overlap test move')$$, '%Only the Owner can place%', 'NA2 ...nor through the alliance-change function');
+select test.throws($$select public.core_edit_member_details(test.uid('6201'), test.pver('6201'), 'R2BBB', 3915, test.cal('AAA'), null)$$, '%Only the Owner can place%', 'NA3 ...nor through the member-details function');
+select test.throws($$select public.core_decide_member(test.uid('6311'), true, test.pver('6311'), test.cal('AAA'))$$, '%Only the Owner can place%', 'NA4 ...nor by approving a registration for another alliance into own alliance');
+select test.runs($$select public.core_decide_member(test.uid('6309'), true, test.pver('6309'), test.cal('AAA'))$$, 'NA5 Approving a registration that requested own alliance still works');
+select test.runs($$select public.core_decide_member(test.uid('6311'), true, test.pver('6311'), test.cal('BBB'))$$, 'NA6 Approving into another alliance (as requested) still works');
+select test.ok(test.n($$select 1 from public.svs_bags where user_id = test.uid('6201')$$) = 0, 'NA7 Admin-leader still cannot see the other-alliance bag');
+select test.login('1000');
+select public.core_revoke_admin(test.uid('6306'), 'Admin-leader overlap test finished');
+reset role;
+
 -- Gamer ID correction (Edge Function path, service role) --------------------------------
 create table test.g as select test.uid('6103') as id;
 create function test.g6103() returns uuid language sql stable security definer as $$ select id from test.g $$;
-grant select on test.g to authenticated, service_role;
+create table test.c (n int primary key, id bigint);
+create function test.corr(p_n int) returns bigint language sql stable security definer as $$ select id from test.c where n = p_n $$;
+create function test.cstatus(p_n int) returns text language sql stable security definer as $$
+  select status from private.gamer_id_corrections where id = test.corr(p_n) $$;
+create function test.gid() returns text language sql stable security definer as $$ select gamer_id from public.core_profiles where user_id = test.g6103() $$;
+grant select on test.g to authenticated, service_role; grant all on test.c to service_role;
 grant execute on all functions in schema test to anon, authenticated, service_role;
 set role authenticated; select test.login('2001');
 select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6103', '6183', 'Typo in registration')$$, '%permission denied%', 'G1 Browsers cannot call the correction function');
+select test.throws($$select public.core_svc_finish_gamer_id(1, 'completed')$$, '%permission denied%', 'G1b Browsers cannot call the finish function');
 select test.throws($$select * from public.core_login_mismatches()$$, '%Only the Owner%', 'G2 Only the Owner can list login mismatches');
 reset role; set role service_role;
 select test.throws($$select public.core_svc_correct_gamer_id(test.uid('5001'), test.g6103(), '6103', '6183', 'Typo in registration')$$, '%Only administrators%', 'G3 Non-administrator actor refused');
 select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6103', '6183', 'short')$$, '%reason%', 'G4 Reason required');
-select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '9999', '6183', 'Typo in registration')$$, 'conflict%', 'G5 Stale expected Gamer ID refused (concurrent correction)');
+select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '9999', '6183', 'Typo in registration')$$, 'conflict%', 'G5 Stale expected Gamer ID refused');
 select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6103', '6201', 'Typo in registration')$$, '%already registered%', 'G6 Duplicate Gamer ID refused');
 select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.uid('1000'), '1000', '1001', 'Typo in registration')$$, '%protected%', 'G7 Owner account protected');
-select test.ok(public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6103', '6183', 'Typo in registration') = '6183@login.state3915-test.gg', 'G8 Correction updates the profile and returns the new login');
--- The login change "failed": login still 6103, profile 6183.
-select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6183', '6190', 'Second correction')$$, '%do not match%', 'G9 No new correction while login and profile are out of step');
-select test.runs($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6183', '6103', 'Automatic rollback: the login could not be updated')$$, 'G10 Automatic rollback restores the Gamer ID');
-select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6183', '6103', 'Automatic rollback: the login could not be updated')$$, 'conflict%', 'G11 Repeated rollback is refused (compare-and-swap)');
+insert into test.c select 1, correction_id from public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6103', '6183', 'Typo in registration');
 reset role;
-select test.ok((select gamer_id from public.core_profiles where user_id = test.g6103()) = '6103', 'G12 Profile back to the original Gamer ID');
-select test.ok((select count(*) from public.core_audit_log where field = 'gamer_id' and reason = 'Typo in registration') >= 1
-  and (select count(*) from public.core_audit_log where field = 'gamer_id' and reason like 'Automatic rollback%') >= 1, 'G13 Correction and rollback audited with reasons');
+select test.ok(test.gid() = '6183' and test.cstatus(1) = 'pending', 'G8 Correction changes the profile and opens a correction record');
 set role service_role;
-select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6103', '6183', 'Typo in registration');
+select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6183', '6190', 'Second correction')$$, '%in progress%', 'G9 A second correction is refused while one is open');
+select test.throws($$select public.core_svc_finish_gamer_id(test.corr(1), 'completed')$$, '%not confirmed%', 'G10 Cannot mark completed before the login has changed');
+select test.runs($$select public.core_svc_finish_gamer_id(test.corr(1), 'rollback')$$, 'G11 Rollback after a definite login refusal');
+select test.throws($$select public.core_svc_finish_gamer_id(test.corr(1), 'rollback')$$, '%No open correction%', 'G12 A correction can be closed only once');
+reset role;
+select test.ok(test.gid() = '6103' and test.cstatus(1) = 'rolled_back', 'G13 Profile restored; correction recorded as rolled back');
+select test.ok((select count(*) from public.core_audit_log where field = 'gamer_id' and reason = 'Typo in registration') >= 1
+  and (select count(*) from public.core_audit_log where field = 'gamer_id' and reason like 'Automatic rollback%') >= 1, 'G14 Correction and rollback audited with reasons');
+-- Delayed login change: a rollback must never undo a login change that applied late.
+set role service_role;
+insert into test.c select 2, correction_id from public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6103', '6183', 'Typo in registration');
+reset role;
+update auth.users set email = '6183@login.state3915-test.gg' where id = test.g6103();   -- the delayed change lands
+set role service_role;
+select test.throws($$select public.core_svc_finish_gamer_id(test.corr(2), 'rollback')$$, '%expected state%', 'G15 Rollback refused once a delayed login change has applied');
+select test.runs($$select public.core_svc_finish_gamer_id(test.corr(2), 'completed')$$, 'G16 Completed once profile and login agree');
+reset role;
+select test.ok(test.cstatus(2) = 'completed' and (select count(*) from private.login_mismatch_report()) = 0, 'G17 Nothing left to review');
+-- Unknown outcome: marked for Owner review, account blocked, Owner resolves.
+set role service_role;
+insert into test.c select 3, correction_id from public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6183', '6184', 'Typo in registration again');
+select test.runs($$select public.core_svc_finish_gamer_id(test.corr(3), 'needs_review')$$, 'G18 Unknown outcome marked for Owner review (no rollback)');
+select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6184', '6185', 'Yet another correction')$$, '%awaiting Owner review%', 'G19 Account blocked from further corrections');
+select test.ok(not (select consistent from public.core_svc_gamer_id_state(test.uid('2001'), test.g6103())), 'G20 Account state shows the mismatch');
 reset role; set role authenticated; select test.login('1000');
-select test.ok((select count(*) from public.core_login_mismatches() where gamer_id = '6183') = 1, 'G14 Owner check shows the account whose login has not changed yet');
+select test.throws($$select private.owner_resolve_login_mismatch(test.g6103(), 'Recovery after interrupted correction')$$, '%permission denied%', 'G21 Recovery cannot be run from the website, even by the Owner''s session');
+reset role; set role service_role;
+select test.throws($$select private.owner_resolve_login_mismatch(test.g6103(), 'Recovery after interrupted correction')$$, '%permission denied%', 'G22 Recovery cannot be run through the API');
 reset role;
-update auth.users set email = '6183@login.state3915-test.gg' where id = test.g6103();
-set role authenticated; select test.login('1000');
-select test.ok((select count(*) from public.core_login_mismatches()) = 0, 'G15 After the login change nothing is out of step');
+select test.ok((select issue from private.login_mismatch_report() where user_id = test.g6103()) = 'login does not match Gamer ID', 'G23 SQL Editor report lists the account');
+select test.throws($$select private.owner_resolve_login_mismatch(test.g6103(), 'short')$$, '%reason%', 'G24 Recovery requires a reason');
+select test.ok(private.owner_resolve_login_mismatch(test.g6103(), 'Recovery after interrupted correction') = '6183', 'G25 Recovery aligns the Gamer ID to the login');
+select test.ok(test.cstatus(3) = 'resolved' and (select count(*) from private.login_mismatch_report()) = 0, 'G26 Correction resolved; nothing left to review');
+select test.ok((select count(*) from public.core_audit_log where field = 'gamer_id' and reason = 'Owner login recovery: Recovery after interrupted correction') = 1, 'G27 Recovery audited');
+-- Unknown outcome where the delayed change did apply: Owner closes it without changes.
+set role service_role;
+insert into test.c select 4, correction_id from public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6183', '6185', 'Typo in registration third');
+select public.core_svc_finish_gamer_id(test.corr(4), 'needs_review');
 reset role;
+update auth.users set email = '6185@login.state3915-test.gg' where id = test.g6103();
+select test.ok((select issue from private.login_mismatch_report() where user_id = test.g6103()) like 'correction not confirmed%', 'G28 Report lists an unconfirmed correction even when login and Gamer ID agree');
+select test.ok(private.owner_resolve_login_mismatch(test.g6103(), 'Delayed change confirmed') = '6185', 'G29 Owner closes it; Gamer ID unchanged');
+select test.ok(test.cstatus(4) = 'resolved' and (select count(*) from private.login_mismatch_report()) = 0, 'G29b Correction resolved; nothing left to review');
+select test.throws($$select private.owner_resolve_login_mismatch(test.g6103(), 'Recovery after interrupted correction')$$, '%already match%', 'G30 Recovery refuses accounts with nothing to resolve');
+-- Permission revoked between the profile change and the login change.
+set role service_role;
+insert into test.c select 5, correction_id from public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6185', '6186', 'Typo in registration fourth');
+reset role; set role authenticated; select test.login('1000');
+select public.core_suspend_admin(test.uid('2001'), 'Suspended during a correction test');
+reset role; set role service_role;
+select test.throws($$select * from public.core_svc_gamer_id_state(test.uid('2001'), test.g6103())$$, 'Not allowed.', 'G31 Re-check before the login change detects the revoked permission');
+select test.runs($$select public.core_svc_finish_gamer_id(test.corr(5), 'rollback')$$, 'G32 The pending change is rolled back');
+reset role;
+select test.ok(test.gid() = '6185' and test.cstatus(5) = 'rolled_back', 'G33 Nothing changed for the account');
+set role authenticated; select test.login('1000'); select public.core_reinstate_admin(test.uid('2001'), 'Correction test finished'); reset role;
 
 -- Gamer ID endpoint: authorization before any account information ----------------------
 set role authenticated; select test.login('2001');
-select test.throws($$select * from public.core_svc_gamer_id_state(test.uid('2001'), test.g6103())$$, '%permission denied%', 'G16 Browsers cannot call the account-state function');
+select test.throws($$select * from public.core_svc_gamer_id_state(test.uid('2001'), test.g6103())$$, '%permission denied%', 'G34 Browsers cannot call the account-state function');
 reset role; set role service_role;
-select test.throws($$select * from public.core_svc_gamer_id_state(test.uid('5001'), test.g6103())$$, 'Not allowed.', 'G17 Non-administrator learns nothing (Not allowed)');
-select test.throws($$select * from public.core_svc_gamer_id_state(test.uid('5001'), '00000000-0000-0000-0000-000000000000')$$, 'Not allowed.', 'G18 Non-administrator: unknown account gives the same answer');
-select test.throws($$select * from public.core_svc_gamer_id_state(test.uid('2001'), test.uid('1000'))$$, 'Not allowed.', 'G19 Administrator cannot read the Owner''s account');
-select test.throws($$select * from public.core_svc_gamer_id_state(test.uid('2001'), '00000000-0000-0000-0000-000000000000')$$, 'Not allowed.', 'G20 Unknown account: same answer as a refusal');
-select test.ok((select consistent and gamer_id = '6183' from public.core_svc_gamer_id_state(test.uid('2001'), test.g6103())), 'G21 Administrator reads a member''s Gamer ID and login state');
--- Interrupted correction: profile changed, login not.
-select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6183', '6184', 'Typo in registration again');
-select test.ok(not (select consistent from public.core_svc_gamer_id_state(test.uid('2001'), test.g6103())), 'G22 Interrupted correction shows as inconsistent');
-select test.throws($$select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '6184', '6185', 'Yet another correction')$$, '%do not match%', 'G23 Further corrections refused while inconsistent');
-reset role; set role authenticated; select test.login('1000');
-select test.throws($$select private.owner_resolve_login_mismatch(test.g6103(), 'Recovery after interrupted correction')$$, '%permission denied%', 'G24 Recovery cannot be run from the website, even by the Owner''s session');
-reset role; set role service_role;
-select test.throws($$select private.owner_resolve_login_mismatch(test.g6103(), 'Recovery after interrupted correction')$$, '%permission denied%', 'G25 Recovery cannot be run through the API');
-reset role;
-select test.ok((select count(*) from private.login_mismatch_report() where user_id = test.g6103()) = 1, 'G26 SQL Editor report lists the mismatched account');
-select test.throws($$select private.owner_resolve_login_mismatch(test.g6103(), 'short')$$, '%reason%', 'G27 Recovery requires a reason');
-select test.ok(private.owner_resolve_login_mismatch(test.g6103(), 'Recovery after interrupted correction') = '6183', 'G28 Recovery aligns the Gamer ID to the login');
-select test.ok((select count(*) from private.login_mismatch_report()) = 0, 'G29 No mismatches remain');
-select test.ok((select count(*) from public.core_audit_log where field = 'gamer_id' and reason = 'Owner login recovery: Recovery after interrupted correction') = 1, 'G30 Recovery audited');
-select test.throws($$select private.owner_resolve_login_mismatch(test.g6103(), 'Recovery after interrupted correction')$$, '%already match%', 'G31 Recovery refuses accounts that already match');
-set role service_role;
-select test.throws($$select public.core_svc_authorize_gamer_id_correction(test.uid('2001'), test.g6103(), '6190', 'Old function attempt')$$, '%permission denied%', 'G32 The superseded Gamer ID function cannot be called by anyone');
+select test.throws($$select * from public.core_svc_gamer_id_state(test.uid('5001'), test.g6103())$$, 'Not allowed.', 'G35 Non-administrator learns nothing (Not allowed)');
+select test.throws($$select * from public.core_svc_gamer_id_state(test.uid('5001'), '00000000-0000-0000-0000-000000000000')$$, 'Not allowed.', 'G36 Non-administrator: unknown account gives the same answer');
+select test.throws($$select * from public.core_svc_gamer_id_state(test.uid('2001'), test.uid('1000'))$$, 'Not allowed.', 'G37 Administrator cannot read the Owner''s account');
+select test.throws($$select * from public.core_svc_gamer_id_state(test.uid('2001'), '00000000-0000-0000-0000-000000000000')$$, 'Not allowed.', 'G38 Unknown account: same answer as a refusal');
+select test.ok((select consistent and gamer_id = '6185' from public.core_svc_gamer_id_state(test.uid('2001'), test.g6103())), 'G39 Administrator reads a member''s Gamer ID and login state');
+select test.throws($$select public.core_svc_authorize_gamer_id_correction(test.uid('2001'), test.g6103(), '6190', 'Old function attempt')$$, '%permission denied%', 'G40 The superseded Gamer ID function cannot be called by anyone');
 reset role;

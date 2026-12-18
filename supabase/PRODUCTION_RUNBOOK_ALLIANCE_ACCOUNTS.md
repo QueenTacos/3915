@@ -20,12 +20,23 @@ pg_restore --list state3915_pre_accounts_20261218.dump | find /c /v ""
 pg_restore --list state3915_auth_pre_accounts_20261218.dump | find /c /v ""
 ```
 
-Both list commands must print a number above 0. Keep both files.
+Both list commands must print a number above 0. Then prove each file can be
+fully read back (this decodes the whole backup without touching any database):
+
+```
+pg_restore --file=restore_check_app.sql state3915_pre_accounts_20261218.dump
+pg_restore --file=restore_check_auth.sql state3915_auth_pre_accounts_20261218.dump
+findstr /C:"COPY public.core_profiles" /C:"COPY public.core_alliances" /C:"COPY public.core_audit_log" restore_check_app.sql
+findstr /C:"COPY auth.users" /C:"COPY auth.identities" restore_check_auth.sql
+```
+
+Expected: no errors, 3 lines from the first findstr and 2 from the second.
+Keep both .dump files; the restore_check files can be deleted afterwards.
 
 ## 2. Install the database migration (SQL Editor)
 
 1. Paste and run `migrations/20261218000100_alliance_accounts.sql` → **Success**.
-2. **Immediately** paste and run `verify/20261218000100_alliance_accounts_check.sql` → **25 rows, all OK**.
+2. **Immediately** paste and run `verify/20261218000100_alliance_accounts_check.sql` → **26 rows, all OK**.
    Row 16 compares all data with the baseline taken inside the migration; any
    activity on the site in between would show up as a difference.
 
@@ -36,6 +47,8 @@ If any row shows FAIL: stop, do not continue, send the result.
 Dashboard → Edge Functions → Deploy new function → name `admin-correct-gamer-id`,
 paste `functions/admin-correct-gamer-id/index.ts`, keep **Verify JWT on**.
 No new secrets (uses the platform-provided URL and service-role key).
+Then Edge Functions → Secrets: confirm `SITE_ORIGIN` = `https://state3915.online`
+(exactly, no trailing slash). The existing password-reset function uses it too.
 
 ## 4. Frontend
 
@@ -55,7 +68,7 @@ Claude verifies the deployment is READY and the site loads.
 4. `node qa_runner.mjs phase2 qa_accounts.json` → all passed.
 5. Browser spot check (Owner): Admin → Members, Alliance Dashboard on phone and desktop.
 6. SQL Editor: run `qa/qa_cleanup.sql` → profiles 1, logins 1, alliances 8, svs_events 0, registration_open false.
-7. SQL Editor: run the install check again → **25 rows, all OK** (proves the
+7. SQL Editor: run the install check again → **26 rows, all OK** (proves the
    database is back to the verified state; audit history keeps the test record).
 
 ## 6. Open registration

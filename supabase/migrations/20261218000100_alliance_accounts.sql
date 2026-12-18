@@ -306,8 +306,25 @@ begin
   select role into v_trole from public.core_alliance_roles where user_id = p_target;
   if r.role = 'leader' then return 'leader'; end if;
   -- Officers: only R3, R2 and R1 members without alliance privileges.
-  if r.role = 'officer' and v_trole is null and coalesce(t.game_rank, 'R1') in ('R3', 'R2', 'R1') then return 'officer'; end if;
+  -- An unassigned rank is not R1: it must be confirmed by the R5 or an administrator first.
+  if r.role = 'officer' and v_trole is null and t.game_rank in ('R3', 'R2', 'R1') then return 'officer'; end if;
   return null;
+end $$;
+
+-- An administrator who also holds an alliance privilege cannot place another
+-- member into that alliance (which would open the member's bag to them).
+-- Only the Owner may do that; approvals of registrations that requested that
+-- alliance are unaffected. Never authorizes anything by itself.
+create or replace function private.require_neutral_assignment(p_target uuid, p_new_alliance uuid, p_requested_ok boolean)
+returns void language plpgsql security definer set search_path = '' as $$
+declare t public.core_profiles;
+begin
+  if p_new_alliance is null or private.is_owner() then return; end if;
+  if not exists (select 1 from public.core_alliance_roles r where r.user_id = auth.uid() and r.alliance_id = p_new_alliance) then return; end if;
+  select * into t from public.core_profiles where user_id = p_target;
+  if t.alliance_id is not distinct from p_new_alliance then return; end if;
+  if p_requested_ok and t.requested_alliance_id is not distinct from p_new_alliance then return; end if;
+  perform private.fail('You hold privileges in that alliance. Only the Owner can place this member in it.', '42501');
 end $$;
 
 -- -----------------------------------------------------------------------------
@@ -369,6 +386,7 @@ begin
     if v_all is not null and not exists (select 1 from public.core_alliances where id = v_all and active) then
       perform private.fail('Unknown or inactive alliance.');
     end if;
+    perform private.require_neutral_assignment(p_user_id, v_all, false);
     if t.account_class <> 'state_member' then perform private.fail('Only State members belong to an alliance.'); end if;
     t.alliance_id := v_all;
   end if;
@@ -627,7 +645,7 @@ drop policy audit_read on public.core_audit_log;
 create policy audit_read on public.core_audit_log for select to authenticated
   using (private.is_owner()
          or (visibility = 'admin' and private.is_admin()
-             and not (entity_type = 'bag' and (old_value is not null or new_value is not null))));
+             and not (entity_type in ('bag', 'bag_item') and (old_value is not null or new_value is not null))));
 
 -- Bag submission status for state-wide SVS administration (no contents).
 create or replace function public.svs_bag_status(p_event_id uuid)
@@ -795,6 +813,7 @@ begin
   if p_approve and v_dest is not null then
     perform 1 from public.core_alliances a where a.id = v_dest and a.active for share;
     if not found then perform private.fail('Unknown or inactive alliance.'); end if;
+    perform private.require_neutral_assignment(p_user_id, v_dest, true);
   end if;
   update public.core_profiles set
     account_status = case when p_approve then 'active' else 'rejected' end::public.core_account_status,
@@ -847,10 +866,26 @@ end $$;
 -- correction can never start while another one has left the login and the
 -- profile out of step; the same call also performs the automatic rollback).
 -- -----------------------------------------------------------------------------
+-- Every correction is tracked until its login change is confirmed. At most one
+-- open correction per account (concurrent requests get a conflict).
+create table private.gamer_id_corrections (
+  id            bigserial primary key,
+  target        uuid not null references public.core_profiles(user_id) on delete cascade,
+  old_gamer_id  text not null,
+  new_gamer_id  text not null,
+  actor         uuid not null,
+  status        text not null default 'pending' check (status in ('pending', 'completed', 'rolled_back', 'needs_review', 'resolved')),
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now()
+);
+create unique index gamer_id_corrections_one_open on private.gamer_id_corrections (target) where status in ('pending', 'needs_review');
+revoke all on private.gamer_id_corrections from public, anon, authenticated, service_role;
+revoke all on sequence private.gamer_id_corrections_id_seq from public, anon, authenticated, service_role;
+
 create or replace function public.core_svc_correct_gamer_id(p_actor uuid, p_target uuid,
   p_expected_gamer_id text, p_new_gamer_id text, p_reason text)
-returns text language plpgsql security definer set search_path = '' as $$
-declare v_domain text; v_cur text; v_email text;
+returns table (correction_id bigint, new_login text) language plpgsql security definer set search_path = '' as $$
+declare v_domain text; v_cur text; v_email text; v_id bigint;
 begin
   perform 1 from public.core_admins where user_id = p_actor for share;   -- authorization checked after the lock
   if not private.is_admin_uid(p_actor) then perform private.fail('Only administrators can correct Gamer IDs.', '42501'); end if;
@@ -860,21 +895,62 @@ begin
   select login_domain into v_domain from public.core_site_settings;
   select gamer_id into v_cur from public.core_profiles where user_id = p_target for update;
   if not found then perform private.fail('Account not found.'); end if;
+  if exists (select 1 from private.gamer_id_corrections c where c.target = p_target and c.status in ('pending', 'needs_review')) then
+    perform private.fail('conflict: another Gamer ID correction of this account is in progress or awaiting Owner review', 'PT409');
+  end if;
   if v_cur is distinct from p_expected_gamer_id then
     perform private.fail('conflict: this Gamer ID was changed by someone else; reload and try again', 'PT409');
   end if;
   if p_new_gamer_id = v_cur then perform private.fail('That is already the Gamer ID.'); end if;
   select lower(email) into v_email from auth.users where id = p_target for update;
-  if v_email is null or v_email not in (v_cur || '@' || v_domain, p_new_gamer_id || '@' || v_domain) then
+  if v_email is distinct from v_cur || '@' || v_domain then
     perform private.fail('The login and Gamer ID of this account do not match; the Owner must review it first.', 'PT409');
   end if;
   if exists (select 1 from public.core_profiles where gamer_id = p_new_gamer_id)
-     or exists (select 1 from auth.users where lower(email) = p_new_gamer_id || '@' || v_domain and id <> p_target) then
+     or exists (select 1 from auth.users where lower(email) = p_new_gamer_id || '@' || v_domain) then
     perform private.fail('That Gamer ID is already registered.');
   end if;
   perform private.set_context(p_reason);
   update public.core_profiles set gamer_id = p_new_gamer_id, version = version where user_id = p_target;
-  return p_new_gamer_id || '@' || v_domain;
+  insert into private.gamer_id_corrections (target, old_gamer_id, new_gamer_id, actor)
+    values (p_target, v_cur, p_new_gamer_id, p_actor) returning id into v_id;
+  correction_id := v_id; new_login := p_new_gamer_id || '@' || v_domain; return next;
+end $$;
+
+-- Closes an open correction after the login change (Edge Function, service role):
+--   'completed'    only if profile and login both carry the new Gamer ID;
+--   'rollback'     only if the login is confirmed still on the old Gamer ID: the
+--                  profile returns to it (no actor permission needed — it only
+--                  undoes this exact pending change; audited);
+--   'needs_review' when the outcome is unknown: nothing is changed and the
+--                  account stays blocked until the Owner resolves it.
+create or replace function public.core_svc_finish_gamer_id(p_correction bigint, p_outcome text)
+returns text language plpgsql security definer set search_path = '' as $$
+declare c private.gamer_id_corrections; v_domain text; v_cur text; v_email text;
+begin
+  select * into c from private.gamer_id_corrections where id = p_correction for update;
+  if not found or c.status <> 'pending' then perform private.fail('No open correction with that number.'); end if;
+  select login_domain into v_domain from public.core_site_settings;
+  select gamer_id into v_cur from public.core_profiles where user_id = c.target for update;
+  select lower(email) into v_email from auth.users where id = c.target for update;
+  if p_outcome = 'completed' then
+    if v_cur is distinct from c.new_gamer_id or v_email is distinct from c.new_gamer_id || '@' || v_domain then
+      perform private.fail('The login change is not confirmed.');
+    end if;
+    update private.gamer_id_corrections set status = 'completed', updated_at = now() where id = c.id;
+  elsif p_outcome = 'rollback' then
+    if v_cur is distinct from c.new_gamer_id or v_email is distinct from c.old_gamer_id || '@' || v_domain then
+      perform private.fail('Rollback refused: the account is not in the expected state.');
+    end if;
+    perform private.set_context('Automatic rollback: the login could not be updated');
+    update public.core_profiles set gamer_id = c.old_gamer_id, version = version where user_id = c.target;
+    update private.gamer_id_corrections set status = 'rolled_back', updated_at = now() where id = c.id;
+  elsif p_outcome = 'needs_review' then
+    update private.gamer_id_corrections set status = 'needs_review', updated_at = now() where id = c.id;
+  else
+    perform private.fail('Unknown outcome.');
+  end if;
+  return p_outcome;
 end $$;
 
 -- Current Gamer ID and login of an account, for the correction Edge Function.
@@ -903,11 +979,15 @@ end $$;
 --   select * from private.login_mismatch_report();
 --   select private.owner_resolve_login_mismatch('<user id>', '<reason>');
 create or replace function private.login_mismatch_report()
-returns table (user_id uuid, ingame_name text, gamer_id text, login text)
+returns table (user_id uuid, ingame_name text, gamer_id text, login text, issue text)
 language sql stable security definer set search_path = '' as $$
-  select p.user_id, p.ingame_name, p.gamer_id, u.email::text
+  select p.user_id, p.ingame_name, p.gamer_id, u.email::text,
+         case when lower(u.email) is distinct from p.gamer_id || '@' || s.login_domain then 'login does not match Gamer ID'
+              else 'correction not confirmed (' || c.status || ')' end
     from public.core_profiles p left join auth.users u on u.id = p.user_id cross join public.core_site_settings s
+    left join private.gamer_id_corrections c on c.target = p.user_id and c.status in ('pending', 'needs_review')
    where lower(u.email) is distinct from p.gamer_id || '@' || s.login_domain
+      or c.status = 'needs_review' or (c.status = 'pending' and c.created_at < now() - interval '2 minutes')
 $$;
 create or replace function private.owner_resolve_login_mismatch(p_target uuid, p_reason text)
 returns text language plpgsql security definer set search_path = '' as $$
@@ -919,7 +999,16 @@ begin
   if not found then perform private.fail('Account not found.'); end if;
   select lower(email) into v_email from auth.users where id = p_target for update;
   if v_email is null then perform private.fail('This account has no login.'); end if;
-  if v_email = v_cur || '@' || v_domain then perform private.fail('Login and Gamer ID already match.'); end if;
+  if v_email = v_cur || '@' || v_domain then
+    -- Already consistent (e.g. a delayed login change completed): just close open corrections.
+    if exists (select 1 from private.gamer_id_corrections where target = p_target and status in ('pending', 'needs_review')) then
+      perform private.set_context('Owner login recovery: ' || btrim(p_reason));
+      update private.gamer_id_corrections set status = 'resolved', updated_at = now()
+       where target = p_target and status in ('pending', 'needs_review');
+      return v_cur;
+    end if;
+    perform private.fail('Login and Gamer ID already match.');
+  end if;
   if right(v_email, char_length(v_domain) + 1) <> '@' || v_domain then perform private.fail('The login is not a website login address.'); end if;
   v_local := left(v_email, char_length(v_email) - char_length(v_domain) - 1);
   if v_local !~ '^[0-9]{1,20}$' then perform private.fail('The login does not contain a valid Gamer ID.'); end if;
@@ -928,6 +1017,8 @@ begin
   end if;
   perform private.set_context('Owner login recovery: ' || btrim(p_reason));
   update public.core_profiles set gamer_id = v_local, version = version where user_id = p_target;
+  update private.gamer_id_corrections set status = 'resolved', updated_at = now()
+   where target = p_target and status in ('pending', 'needs_review');
   return v_local;
 end $$;
 
@@ -986,6 +1077,7 @@ begin
   if p_alliance_id is not null then
     perform 1 from public.core_alliances a where a.id = p_alliance_id and a.active for share;
     if not found then perform private.fail('Unknown or inactive alliance.'); end if;
+    perform private.require_neutral_assignment(p_user_id, p_alliance_id, false);
   end if;
   update public.core_profiles set alliance_id = p_alliance_id, version = p_expected_version
    where user_id = p_user_id and account_class = 'state_member';
@@ -1004,6 +1096,7 @@ begin
  perform private.lock_authority();
  perform 1 from public.core_profiles where user_id = p_user_id for update;
  if p_alliance_id is not null then perform 1 from public.core_alliances where id = p_alliance_id and active for share; end if;
+ perform private.require_neutral_assignment(p_user_id, p_alliance_id, false);
  if not private.is_admin() or (p_user_id is distinct from auth.uid() and not private.can_act_on_account(auth.uid(),p_user_id)) then raise exception 'Account protected' using errcode='42501'; end if;
  if p_ingame_name is null or char_length(btrim(p_ingame_name)) not between 1 and 40 or p_current_state is null or p_current_state not between 1 and 99999 then raise exception 'Invalid name or state'; end if;
  if p_alliance_id is not null and not exists(select 1 from public.core_alliances where id=p_alliance_id and active) then raise exception 'Unknown or inactive alliance'; end if;
@@ -1083,8 +1176,11 @@ grant execute on function public.core_manage_member(uuid, int, jsonb), public.co
   public.alliance_overview(uuid, uuid), public.alliance_stats(uuid, uuid), public.svs_bag_status(uuid),
   public.core_login_mismatches() to authenticated;
 grant execute on function public.core_svc_correct_gamer_id(uuid, uuid, text, text, text) to service_role;
+revoke execute on function public.core_svc_finish_gamer_id(bigint, text) from public, anon, authenticated, service_role;
+grant execute on function public.core_svc_finish_gamer_id(bigint, text) to service_role;
 revoke execute on function public.core_svc_gamer_id_state(uuid, uuid) from public, anon, authenticated, service_role;
 grant execute on function public.core_svc_gamer_id_state(uuid, uuid) to service_role;
+revoke execute on function private.require_neutral_assignment(uuid, uuid, boolean) from public, anon, authenticated, service_role;
 revoke execute on function private.lock_authority(), private.alliance_deactivation_revoke(),
   private.login_mismatch_report(), private.owner_resolve_login_mismatch(uuid, text)
   from public, anon, authenticated, service_role;

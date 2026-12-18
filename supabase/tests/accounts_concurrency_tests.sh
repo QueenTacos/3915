@@ -110,5 +110,17 @@ for case in \
   $P -c "$(as_user 1000) select public.core_reinstate_admin(test.uid('2001'), 'Concurrency test finished');" >/dev/null
 done
 
+# K12 Ten simultaneous corrections of one account: exactly one opens
+cur=$($P -c "select gamer_id from public.core_profiles where user_id = test.g6103()")
+for n in $(seq 1 10); do
+  ( $P -c "set role service_role; select public.core_svc_correct_gamer_id(test.uid('2001'), test.g6103(), '$cur', '$((7700+n))', 'Concurrent correction test');" >/dev/null 2>&1 ) &
+done; wait
+check "(select count(*) from private.gamer_id_corrections where target = test.g6103() and status = 'pending') = 1
+       and (select gamer_id from public.core_profiles where user_id = test.g6103()) between '7701' and '7710'" \
+  "K12 Ten simultaneous corrections: exactly one applied, one open record" ""
+$P -c "set role service_role; select public.core_svc_finish_gamer_id((select id from private.gamer_id_corrections where target = test.g6103() and status = 'pending'), 'rollback');" >/dev/null 2>&1 \
+  || $P -c "select public.core_svc_finish_gamer_id((select id from private.gamer_id_corrections where target = test.g6103() and status = 'pending'), 'rollback');" >/dev/null
+check "(select gamer_id from public.core_profiles where user_id = test.g6103()) = '$cur'" "K12 Rolled back cleanly" ""
+
 $P -c "select count(*) filter (where passed) || ' passed, ' || count(*) filter (where not passed) || ' failed (all tests)' from test.results"
 $P -c "select 'FAIL ' || name || ' | ' || coalesce(detail, '') from test.results where not passed"

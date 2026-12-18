@@ -20,10 +20,12 @@ begin
     insert into qa_r values (3, 'Further corrections refused while mismatched', false, 'was accepted');
   exception when others then
     get stacked diagnostics v_msg = message_text;
-    insert into qa_r values (3, 'Further corrections refused while mismatched', v_msg like '%do not match%', v_msg);
+    insert into qa_r values (3, 'Further corrections refused while mismatched', v_msg like '%in progress or awaiting Owner review%', v_msg);
   end;
   insert into qa_r values (4, 'Owner recovery aligns the Gamer ID to the login',
     private.owner_resolve_login_mismatch(v_t, 'QA recovery test after simulated interruption') = '99159115', '');
+  insert into qa_r values (7, 'Open correction closed as resolved',
+    not exists (select 1 from private.gamer_id_corrections where target = v_t and status in ('pending', 'needs_review')), '');
   insert into qa_r values (5, 'No mismatched accounts remain',
     not exists (select 1 from private.login_mismatch_report()), '');
   insert into qa_r values (6, 'Recovery recorded in the audit history',
