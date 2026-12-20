@@ -30,8 +30,9 @@ export function Home() {
         {([["/svs/schedule", "#ff2e92", "01", "SVS Schedule", "State vs State events, preparation and battle days.", "svs_prep"],
            ["/transfer", "#22d3ee", "02", "Transfer", "Transfer information and applications for State 3915.", "rookie_off"],
            ["/svs", "#ffb020", "03", "My SVS", "Enter and review your alliance's SVS scores.", "championship"],
-           ["/bear-trap.html", "#ad89ff", "04", "Bear Trap", "Plan your rally, joining squads and hero assignments.", "hero"]] as const).map(([to, c, n, t, d, art]) => (
-          <Link key={to} to={to} reloadDocument={to === "/bear-trap.html"} className="card op-card clickable" style={{ ["--accent" as string]: c, ["--art" as string]: `url('/art/${art}.jpg')` }}>
+           ["/bear-trap.html", "#ad89ff", "04", "Bear Trap", "Plan your rally, joining squads and hero assignments.", "hero"],
+           ["/canyon-clash.html", "#7cc7f5", "05", "Canyon Clash", "Balance two legions, assign three teams and plan the battlefield.", "championship"]] as const).map(([to, c, n, t, d, art]) => (
+          <Link key={to} to={to} reloadDocument={to === "/bear-trap.html" || to === "/canyon-clash.html"} className="card op-card clickable" style={{ ["--accent" as string]: c, ["--art" as string]: `url('/art/${art}.jpg')` }}>
             <div className="op-card-top"><span className="op-card-num">{n}</span><span className="op-card-arrow">›</span></div>
             <div className="op-card-body"><h3>{t}</h3><p>{d}</p></div>
           </Link>
