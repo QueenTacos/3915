@@ -43,7 +43,7 @@ export function Layout({ children, wide, hideSupportFooter }: { children: ReactN
               <button onClick={() => supabase.auth.signOut()}>SIGN OUT</button>
             </div>
           ) : (
-            <div className="who"><Link to="/login" className="signin">◇ SIGN IN</Link></div>
+            <div className="who"><Link to="/register" className="register-btn">REGISTER</Link><Link to="/login" className="signin">◇ SIGN IN</Link></div>
           )}
         </div>
       </div>

@@ -182,7 +182,8 @@ export function Transfer() {
           <button disabled={busy || !captcha} onClick={submit}>Submit application</button>
         </div>
       ) : info?.cycle_id ? <p className="muted">Transfer applications are currently closed.</p> : null}
-      <p className="muted">Transferring group leader? <Link to="/register?kind=leader">Create a leader account</Link> to register your group.</p>
+      <p className="muted">Submitting a Transfer application does not require an account.</p>
+      <p className="muted">Transferring to State 3915? <Link to="/register?kind=transfer">Create a Transfer Account</Link> — for individual players, group members and group leaders.</p>
     </Layout>
   );
 }
@@ -210,7 +211,10 @@ export function Login() {
 export function Register() {
   const [params] = useSearchParams();
   const [cfg, setCfg] = useState<PublicConfig | null>(null);
-  const [kind, setKind] = useState(params.get("kind") === "leader" ? "leader" : "member");
+  // Two separate account types. Internally a Transfer Account keeps its existing
+  // classification (signup_kind "leader"); group leadership is never granted by
+  // registering — it needs an administrator-approved group.
+  const [kind, setKind] = useState(["transfer", "leader"].includes(params.get("kind") ?? "") ? "leader" : "member");
   const [f, setF] = useState({ gid: "", name: "", state: "3915", alliance: "", allianceText: "", rank: "", farm: "", pw: "", pw2: "" });
   const [err, setErr] = useState(""); const [ok, setOk] = useState(false);
   useEffect(() => { getPublicConfig().then(setCfg).catch((e) => setErr(errText(e))); }, []);
@@ -232,13 +236,17 @@ export function Register() {
   };
   if (!cfg) return <Layout><ErrorLine e={err} /></Layout>;
   if (!cfg.registration_open) return <Layout><div className="card">Website registration is currently closed.</div></Layout>;
-  if (ok) return <Layout><div className="card">Account created. {kind === "member" ? "An administrator must approve your membership before private features are available." : "You can now sign in and register your transferring group."} <Link to="/login">Sign in</Link></div></Layout>;
+  if (ok) return <Layout><div className="card">Account created. {kind === "member" ? "An administrator must approve your membership before private features are available." : "You can now sign in. If you lead a transferring group, register it after signing in; an administrator approves group leadership."} <Link to="/login">Sign in</Link></div></Layout>;
   return (
     <Layout><div className="card" style={{ maxWidth: 480 }}>
       <h1>Register</h1>
-      <p className="muted">Transfer applicants do not need an account — use the Transfer page.</p>
-      <label>I am<select value={kind} onChange={(e) => setKind(e.target.value)}>
-        <option value="member">A State 3915 member</option><option value="leader">A transferring group leader</option></select></label>
+      <div className="account-types" role="radiogroup" aria-label="Account type">
+        <button type="button" role="radio" aria-checked={kind === "member"} className={kind === "member" ? "acct-type active" : "acct-type"} onClick={() => setKind("member")}>
+          <b>State 3915 Member</b><span>For current State 3915 players. Approved by an administrator or your alliance's verified R5.</span></button>
+        <button type="button" role="radio" aria-checked={kind === "leader"} className={kind === "leader" ? "acct-type active" : "acct-type"} onClick={() => setKind("leader")}>
+          <b>Transfer Account</b><span>For players transferring to State 3915 — individual players, group members and group leaders. No group required.</span></button>
+      </div>
+      <p className="muted">{kind === "leader" ? "Group leadership is approved separately by an administrator. " : ""}Submitting a Transfer application does not require an account — use the <Link to="/transfer">Transfer page</Link>.</p>
       <label>Gamer ID<input inputMode="numeric" value={f.gid} onChange={(e) => setF({ ...f, gid: e.target.value })} /></label>
       <label>In-Game Name<input value={f.name} maxLength={40} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
       <label>Current State<input inputMode="numeric" value={f.state} onChange={(e) => setF({ ...f, state: e.target.value })} /></label>
@@ -284,7 +292,7 @@ export function Account() {
       <h1>My account</h1>
       {(params.get("change") || profile.must_change_password) && <p className="err">Please set a new password before continuing.</p>}
       <div className="card">
-        <div className="muted">Gamer ID {profile.gamer_id} · {profile.account_class === "state_member" ? "State 3915 member" : "Transfer group leader"} · {profile.account_status}</div>
+        <div className="muted">Gamer ID {profile.gamer_id} · {profile.account_class === "state_member" ? "State 3915 member" : "Transfer Account"} · {profile.account_status}</div>
         <label>In-Game Name<input value={name} onChange={(e) => setName(e.target.value)} /></label>
         <button onClick={saveName} style={{ marginTop: 6 }}>Save name</button>
         {profile.account_class === "state_member" && <>
