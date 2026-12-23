@@ -41,6 +41,7 @@ export function AdminShell({ children, wide }: { children: ReactNode; wide?: boo
 }
 
 export function AdminHome() {
+  const { hasAnalytics } = useAuth();
   const [pending, setPending] = useState(0);
   useEffect(() => { supabase.from("core_profiles").select("user_id", { count: "exact", head: true }).eq("account_status", "pending").then(({ count }) => setPending(count ?? 0)); }, []);
   return (
@@ -49,7 +50,7 @@ export function AdminHome() {
       <h1 className="page-title">Admin</h1>
       {pending > 0 && <p><Link to="/admin/members"><b>{pending} website registration(s) waiting for approval →</b></Link></p>}
       <div className="admin-dash-grid">
-        {DASHBOARDS.map((d) => (
+        {DASHBOARDS.filter(d => d.key !== "analytics" || hasAnalytics).map((d) => (
           <div key={d.key} className="admin-dash" style={{ ["--accent" as string]: d.accent }}>
             <Link to={d.links[0][0]} className="admin-dash-head"><h3>{d.title}</h3><span className="arrow">›</span></Link>
             <p className="muted">{d.desc}</p>
