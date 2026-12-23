@@ -9,8 +9,8 @@ M=../migrations/20261218000100_alliance_accounts.sql
 mv $M /tmp/m9_hold.sql; bash /tmp/reset.sh >/dev/null 2>&1 || true; mv /tmp/m9_hold.sql $M
 for f in security_tests.sql svs_phase1_tests.sql svs_phase2_tests.sql; do $P -f $f >/dev/null 2>&1 || true; done
 $P >/dev/null <<'SQL'
-alter table public.transfer_settings disable trigger user; update public.transfer_settings set accepting_applications = false; alter table public.transfer_settings enable trigger user;
-alter table public.core_site_settings disable trigger user; update public.core_site_settings set registration_open = false; alter table public.core_site_settings enable trigger user;
+alter table public.transfer_settings disable trigger user; update public.transfer_settings set accepting_applications = false where true; alter table public.transfer_settings enable trigger user;
+alter table public.core_site_settings disable trigger user; update public.core_site_settings set registration_open = false where true; alter table public.core_site_settings enable trigger user;
 SQL
 $P -c "insert into auth.identities (user_id, provider) select id, 'email' from auth.users" >/dev/null   # the stub creates none
 $P -v ON_ERROR_STOP=1 -f $M >/dev/null

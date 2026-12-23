@@ -17,17 +17,17 @@ select test.ok((select count(*) from public.core_owner) = 1 and private.is_owner
 -- State settings ------------------------------------------------------------
 set role anon;
 select test.ok((select state_number from public.core_state_settings) = 3915, 'P1-1 Visitors can read state settings');
-select test.throws($$update public.core_state_settings set state_number = 1$$, '%permission denied%', 'P1-2 Visitors cannot change state settings');
+select test.throws($$update public.core_state_settings set state_number = 1 where true$$, '%permission denied%', 'P1-2 Visitors cannot change state settings');
 reset role;
 set role authenticated; select test.login('5001');
 select test.ok(test.n($$select 1 from public.core_state_settings$$) = 1, 'P1-3 Members can read state settings');
-update public.core_state_settings set state_number = 1, version = test.ssver();
+update public.core_state_settings set state_number = 1, version = test.ssver() where true;
 select test.ok((select state_number from public.core_state_settings) = 3915, 'P1-4 Members cannot change state settings (no row updated)');
 select test.login('2001');
-select test.runs($$update public.core_state_settings set max_troop_building_level = 'FC4', max_furnace_level = 'FC5', version = test.ssver()$$, 'P1-5 Admin sets max troop building and furnace level');
-select test.throws($$update public.core_state_settings set max_furnace_level = 'FC99', version = test.ssver()$$, '%check%', 'P1-6 Invalid furnace level rejected');
-select test.throws($$update public.core_state_settings set state_number = 3916, version = 1$$, 'conflict%', 'P1-7 Stale version rejected');
-select test.throws($$delete from public.core_state_settings$$, '%permission denied%', 'P1-8 Settings row cannot be deleted');
+select test.runs($$update public.core_state_settings set max_troop_building_level = 'FC4', max_furnace_level = 'FC5', version = test.ssver() where true$$, 'P1-5 Admin sets max troop building and furnace level');
+select test.throws($$update public.core_state_settings set max_furnace_level = 'FC99', version = test.ssver() where true$$, '%check%', 'P1-6 Invalid furnace level rejected');
+select test.throws($$update public.core_state_settings set state_number = 3916, version = 1 where true$$, 'conflict%', 'P1-7 Stale version rejected');
+select test.throws($$delete from public.core_state_settings where true$$, '%permission denied%', 'P1-8 Settings row cannot be deleted');
 select test.runs($$update public.svs_events set battle_alliance_id = test.cal('BBB'), version = (select version from public.svs_events where id = test.id('svs')) where id = test.id('svs')$$, 'P1-9 Admin designates the battle alliance');
 reset role;
 select test.ok(exists (select 1 from public.core_audit_log where entity_type = 'state_settings' and field = 'max_troop_building_level'), 'P1-10 Settings change audited');
@@ -50,7 +50,7 @@ select test.throws($$update public.svs_bags set draft = '{"values":{},"slots":{"
 select test.throws($$update public.svs_bags set draft = '{"evil":1}', version = test.bagver('5001') where user_id = auth.uid()$$, '%Invalid bag field%', 'P1-21 Arbitrary data rejected');
 select test.throws($$update public.svs_bags set draft = '{}', version = 1 where user_id = auth.uid()$$, 'conflict%', 'P1-22 Stale autosave rejected (no lost update)');
 select test.throws($$insert into public.svs_bags (event_id, user_id, draft) values (test.id('svs'), test.uid('5002'), '{}')$$, '%own SVS%', 'P1-23 Member cannot create a bag for someone else');
-select test.throws($$delete from public.svs_bags$$, '%permission denied%', 'P1-24 Members cannot delete bags');
+select test.throws($$delete from public.svs_bags where true$$, '%permission denied%', 'P1-24 Members cannot delete bags');
 select test.login('5002');
 select test.ok(test.n('select * from public.svs_bags') = 0, 'P1-25 Alliance-mate cannot see another member''s bag');
 update public.svs_bags set draft = '{}' where user_id = test.uid('5001');

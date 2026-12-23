@@ -70,7 +70,7 @@ pg_dump -h /tmp -p 54329 $PGU -d $DB -Fc --data-only -n auth -f /tmp/s3915_auth_
 ok "$(pg_restore -l /tmp/s3915_app.dump | grep -c 'TABLE DATA public')" "$($P -c "select count(*) from pg_tables where schemaname='public'")" "Backup lists data for every public table"
 $P -f $ROOT/migrations/20261211000100_svs_phase1.sql >/dev/null; $P -f $ROOT/migrations/20261211000200_svs_appointments.sql >/dev/null
 # Simulate damage to existing data after install, then recover with the runbook procedure
-$SU -c "set session_replication_role = replica; delete from public.transfer_applications where application_number % 2 = 0; update public.core_alliances set name = 'DAMAGED'; delete from public.core_audit_log where id % 3 = 0" >/dev/null
+$SU -c "set session_replication_role = replica; delete from public.transfer_applications where application_number % 2 = 0; update public.core_alliances set name = 'DAMAGED' where true; delete from public.core_audit_log where id % 3 = 0" >/dev/null
 [ "$(fp)" != "$A" ]; ok "$?" "0" "Simulated damage changes the fingerprint"
 $P -f $ROOT/rollback/20261211000200_svs_appointments_rollback.sql >/dev/null; $P -f $ROOT/rollback/20261211000100_svs_phase1_rollback.sql >/dev/null
 # Runbook procedure (as the restricted role): rollback scripts (schema) + one-transaction

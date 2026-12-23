@@ -115,7 +115,7 @@ select test.throws($$insert into auth.users (email) values ('6666@login.state391
   'OWN9 After setup, logins without registration details are refused');
 select test.throws($$select test.signup('4444', 'leader', 'TooEarly')$$, '%Registration is currently closed%',
   'OWN10 Registration stays closed after Owner setup until the Owner opens it');
-select test.throws($$update public.core_site_settings set login_domain = 'other.state3915-test.gg'$$, '%cannot change once accounts exist%',
+select test.throws($$update public.core_site_settings set login_domain = 'other.state3915-test.gg' where true$$, '%cannot change once accounts exist%',
   'OWN11 Login domain locked once accounts exist');
 set role authenticated;
 select test.login('1000');
@@ -186,7 +186,7 @@ select test.throws($$select public.core_set_account_status(test.uid('1000'), 'su
 select test.throws($$select public.core_admin_update_profile(test.uid('2002'), test.pver('2002'), 'Hacked', 1, null, 'rename admin b')$$, '%protected%', 'O8 Admin cannot edit another admin''s profile');
 select test.throws($$select public.core_set_member_alliance(test.uid('2002'), test.cal('AAA'), test.pver('2002'), 'move admin b now')$$, '%protected%', 'O9 Admin cannot change another admin''s alliance');
 select test.throws($$select public.core_find_account('2002')$$, '%Only the Owner%', 'O10 Admin cannot use the Owner''s account search');
-select test.throws($$update public.core_owner set user_id = auth.uid()$$, '%permission denied%', 'O11 Admin cannot touch the Owner record');
+select test.throws($$update public.core_owner set user_id = auth.uid() where true$$, '%permission denied%', 'O11 Admin cannot touch the Owner record');
 select test.ok(test.n('select * from public.core_admins') = 1, 'O12 Admin sees only their own admin record');
 reset role;
 set role service_role;
@@ -196,7 +196,7 @@ select test.runs($$select public.core_svc_authorize_password_reset(test.uid('200
 select test.runs($$select public.core_svc_authorize_password_reset(test.uid('1000'), test.uid('2002'))$$, 'O16 Owner can reset an admin''s password');
 select test.throws($$select public.core_svc_authorize_password_reset(test.uid('1000'), test.uid('1000'))$$, '%protected%', 'O17 Nobody resets the Owner''s password through the website');
 reset role;
-select test.throws($$update public.core_owner set established_at = now()$$, '%cannot be changed%', 'O18 Owner record immutable even for the database owner role');
+select test.throws($$update public.core_owner set established_at = now() where true$$, '%cannot be changed%', 'O18 Owner record immutable even for the database owner role');
 set role authenticated;
 select test.login('1000');
 select test.runs($$select public.core_suspend_admin(test.uid('2002'), 'testing live suspension')$$, 'A3 Owner suspends an admin');
@@ -228,7 +228,7 @@ reset role;
 -- Public content and anonymous access
 -- =============================================================================
 insert into public.core_announcements (title, body, published, published_at) values ('Welcome', 'Hello State 3915', true, now()), ('Draft', 'secret draft', false, null);
-update public.core_public_pages set published = true, body = 'About State 3915';
+update public.core_public_pages set published = true, body = 'About State 3915' where true;
 insert into public.svs_events (title, opponent_state, prep_starts_at, battle_starts_at, status, score_entry_open)
   values ('SVS vs 4000', 4000, now(), now() + interval '5 days', 'active', true);
 insert into public.svs_event_days (event_id, day_number, title, starts_at) select id, 1, 'Day 1 — Construction', now() from public.svs_events;
@@ -246,7 +246,7 @@ select test.throws($$select * from public.transfer_applications$$, '%permission 
 select test.throws($$select * from public.transfer_admin_notes$$, '%permission denied%', 'P10 Visitors cannot read notes');
 select test.throws($$select public.transfer_admin_summary(gen_random_uuid())$$, '%permission denied%', 'P11 Visitors cannot reach dashboards');
 select test.throws($$select public.transfer_svc_submit_application('{}', null, 'iphash-0000000000000099')$$, '%permission denied%', 'P12 Visitors cannot call the submission function directly (Edge Function only)');
-select test.throws($$update public.transfer_applications set power_millions = 1$$, '%permission denied%', 'P13 No public editing of applications');
+select test.throws($$update public.transfer_applications set power_millions = 1 where true$$, '%permission denied%', 'P13 No public editing of applications');
 reset role;
 
 -- =============================================================================
@@ -306,12 +306,12 @@ select test.ok((select string_agg(distinct submission_source::text, ',' order by
 select test.ok((select submission_source::text from public.transfer_applications where player_id = '7002') = 'group_link'
            and (select submission_source::text from public.transfer_applications where player_id = '7001') = 'public_form', 'T11 Submission source recorded per application');
 select test.ok((select status::text from public.transfer_applications where player_id = '7001') = 'submitted', 'T12 Default status is Submitted');
-update public.transfer_settings set public_limit_per_10min = 8;
+update public.transfer_settings set public_limit_per_10min = 8 where true;
 set role service_role;
 select test.throws($$select test.submit('{"ingame_name":"G","player_id":"7200","power_millions":1,"passes_owned":1,"passes_required":1}', null, 'iphash-global-limit-xx')$$,
   '%busy%', 'T13 Overall rate limit enforced');
 reset role;
-update public.transfer_settings set public_limit_per_10min = 60;
+update public.transfer_settings set public_limit_per_10min = 60 where true;
 
 -- =============================================================================
 -- Eligibility: calculated, Yes / No / Pending, recalculated with the cap
@@ -392,7 +392,7 @@ select test.ok(not private.can_receive_topic('transfer:notes:' || test.id('cycle
 select test.ok(private.can_receive_topic('transfer:group:' || test.id('g1')) and not private.can_receive_topic('transfer:group:' || test.id('g2')), 'N5 Leaders join only their own group channel');
 reset role;
 select test.ok((select count(*) from realtime.messages where payload::text ilike '%spy%' or payload ?| array['body', 'ingame_name', 'player_id']) = 0, 'N6 Live messages carry only IDs and versions');
-select test.throws($$delete from public.core_audit_log$$, '%cannot be changed%', 'N7 Audit history cannot be deleted');
+select test.throws($$delete from public.core_audit_log where true$$, '%cannot be changed%', 'N7 Audit history cannot be deleted');
 
 -- =============================================================================
 -- Admin processing: capacity, completion, invitations, cycles (Revision 3/4 rules)
