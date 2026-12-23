@@ -123,7 +123,7 @@ async function main() {
     for (const [g, label] of [["99159104", "Unauthorized R4"], ["99159105", "R3"], ["99159106", "R2"], ["99159107", "R1"]]) {
       const t = T[g]; const ov = await overview(t, "QA1");
       ok(`${label}: roster without Gamer IDs or pending members`, ov.status === 200 && ov.body.every((x) => x.gamer_id === null && x.account_status === null) && !ov.body.some((x) => x.ingame_name === "QA-Pending"));
-      ok(`${label}: same alliance statistics`, (await stats(t, "QA1")).body?.[0]?.active_members === s.active_members);
+      ok(`${label}: same alliance statistics as the site administrator`, JSON.stringify((await stats(t, "QA1")).body) === JSON.stringify((await stats(admin, "QA1")).body));
       ok(`${label}: cannot see another member's bag`, (await bagsOf(t, g === "99159105" ? "99159106" : "99159105")) === 0);
       const tg = g === "99159107" ? "99159106" : "99159107";
       ok(`${label}: cannot manage another member`, refused(await rpc(t, "core_manage_member", { p_user_id: uid(tg), p_expected_version: await ver(tg), p_changes: { ingame_name: "QA-Hijacked" } }))
