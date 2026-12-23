@@ -26,14 +26,22 @@ Deno.serve(async (req) => {
     if (authError || !auth.user) return json(401, { error: "Sign in required." });
     // Match the existing private.is_admin_uid rules. Never trust client roles.
     const uid = auth.user.id;
+    const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
+    if (!anonKey) return json(503, { error: "Analytics authentication is not configured." });
+    const caller = createClient(url, anonKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { headers: { Authorization: "Bearer " + token } },
+    });
+    // Same owner-only RPC and own profile/admin lookups as the site's AuthProvider.
+    // Caller JWT and existing RLS policies decide access; no new grants.
     const [owner, admin, profile] = await Promise.all([
-      db.from("core_owner").select("user_id").eq("user_id", uid).maybeSingle(),
-      db.from("core_admins").select("status").eq("user_id", uid).maybeSingle(),
-      db.from("core_profiles").select("account_status,must_change_password").eq("user_id", uid).maybeSingle(),
+      caller.rpc("core_list_admins"),
+      caller.from("core_admins").select("status").eq("user_id", uid).maybeSingle(),
+      caller.from("core_profiles").select("account_status,must_change_password").eq("user_id", uid).maybeSingle(),
     ]);
-    if (owner.error || admin.error || profile.error) return json(503, { error: "Unable to verify access." });
+    if (admin.error || profile.error) return json(503, { error: "Unable to verify access." });
     if (!profile.data || profile.data.must_change_password ||
-        (!owner.data && !(admin.data?.status === "active" && profile.data.account_status === "active")))
+        (owner.error && !(admin.data?.status === "active" && profile.data.account_status === "active")))
       return json(403, { error: "State Analytics is restricted to state administrators." });
     let board: string;
     try { board = (await req.json()).board; } catch { return json(400, { error: "Invalid request." }); }
