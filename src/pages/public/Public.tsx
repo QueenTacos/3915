@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { supabase, rpc, errText, FUNCTIONS_URL } from "../../lib/supabase";
 import { getPublicConfig, loginEmail, useAuth, type PublicConfig } from "../../lib/auth";
-import { Layout, ErrorLine, utc } from "../../components/ui";
+import { Layout, ErrorLine, utc, PATREON_URL } from "../../components/ui";
 
 export function Home() {
   const [page, setPage] = useState<{ title: string; body: string } | null>(null);
@@ -38,6 +38,13 @@ export function Home() {
             <div className="op-card-body"><h3>{t}</h3><p>{d}</p></div>
           </Link>
         ))}
+      </div>
+      <div className="card support-card">
+        <div>
+          <h2>Support State 3915</h2>
+          <p className="muted">This website and its calculators are free for everyone. If they help you, you can support hosting and development on Patreon.</p>
+        </div>
+        <a className="button" href={PATREON_URL} target="_blank" rel="noopener noreferrer">♥ Support on Patreon</a>
       </div>
       <h2>Announcements</h2>
       {news.length === 0 && <p className="muted">No announcements yet.</p>}
