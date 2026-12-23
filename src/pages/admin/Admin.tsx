@@ -8,6 +8,8 @@ import { useAuth } from "../../lib/auth";
 export const DASHBOARDS: { key: string; title: string; desc: string; accent: string; links: [string, string][] }[] = [
   { key: "state", title: "State Dashboard", desc: "State settings, alliances and member accounts.", accent: "#7c3aed",
     links: [["/admin/state-settings", "State Settings"], ["/admin/alliances", "State Alliances"], ["/admin/members", "Members"]] },
+  { key: "analytics", title: "State Analytics", desc: "Private state rankings, combined scores and reported SvS prep performance.", accent: "#38bdf8",
+    links: [["/admin/state-analytics", "State Analytics"]] },
   { key: "svs", title: "SVS Dashboard", desc: "Events, bags, battle signups, appointments and scores.", accent: "#ff2e92",
     links: [["/admin/svs", "Events & Schedule"], ["/admin/svs/bags", "Bag Submissions"], ["/admin/svs/signups", "Battle Signups"],
       ["/admin/svs/appointments", "Position Appointments"], ["/admin/svs/scores", "Scores"]] },
