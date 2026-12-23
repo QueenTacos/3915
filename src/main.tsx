@@ -31,7 +31,7 @@ createRoot(document.getElementById("root")!).render(
           <Route path="/group" element={<Guard need="leader"><GroupPage /></Guard>} />
           <Route path="/alliance" element={<Guard need="member"><AllianceDashboard /></Guard>} />
           <Route path="/admin" element={admin(<AdminHome />)} />
-          <Route path="/admin/state-analytics" element={admin(<StateAnalytics />)} />
+          <Route path="/admin/state-analytics" element={<Guard need="analytics"><StateAnalytics /></Guard>} />
           <Route path="/admin/transfer" element={admin(<Overview />)} />
           <Route path="/admin/state-settings" element={admin(<AdminSvs section="settings" />)} />
           <Route path="/admin/svs/bags" element={admin(<AdminSvs section="bags" />)} />

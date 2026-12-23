@@ -15,7 +15,7 @@ export type AllianceRole = "leader" | "officer" | null;
 type Auth = {
   session: Session | null; profile: Profile | null; loading: boolean;
   isOwner: boolean; isAdmin: boolean; isMember: boolean; isLeader: boolean; allianceRole: AllianceRole;
-  loginDomain: string | null; refresh: () => Promise<void>;
+  hasAnalytics: boolean; analyticsLoading: boolean; loginDomain: string | null; refresh: () => Promise<void>;
 };
 
 const Ctx = createContext<Auth>(null as unknown as Auth);
@@ -34,6 +34,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [allianceRole, setAllianceRole] = useState<AllianceRole>(null);
   const [loginDomain, setLoginDomain] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [analytics, setAnalytics] = useState<{ uid: string; allowed: boolean } | null>(null);
 
   const load = useCallback(async (s: Session | null) => {
     if (!s) { setProfile(null); setFlags({ isOwner: false, isAdmin: false, isLeader: false }); setAllianceRole(null); return; }
@@ -64,9 +65,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => sub.subscription.unsubscribe();
   }, [load]);
 
+  // Separate, Owner-managed permission. Poll so an open page closes after a revocation.
+  useEffect(() => {
+    const uid = session?.user.id;
+    if (!uid) { setAnalytics(null); return; }
+    let active = true;
+    const check = async () => {
+      const { data, error } = await supabase.from("state_analytics_access").select("user_id").eq("user_id", uid).maybeSingle();
+      if (active) setAnalytics({ uid, allowed: !error && !!data });
+    };
+    void check();
+    const timer = setInterval(check, 30000);
+    return () => { active = false; clearInterval(timer); };
+  }, [session?.user.id]);
+  const hasAnalytics = flags.isOwner || (!!session && analytics?.uid === session.user.id && analytics.allowed === true);
+  const analyticsLoading = !!session && !flags.isOwner && analytics?.uid !== session.user.id;
+
   const isMember = profile?.account_class === "state_member" && profile.account_status === "active";
   return (
-    <Ctx.Provider value={{ session, profile, loading, ...flags, allianceRole, isMember, loginDomain, refresh: () => load(session) }}>
+    <Ctx.Provider value={{ session, profile, loading, ...flags, allianceRole, isMember, hasAnalytics, analyticsLoading, loginDomain, refresh: () => load(session) }}>
       {children}
     </Ctx.Provider>
   );
