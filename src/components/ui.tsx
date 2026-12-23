@@ -12,7 +12,7 @@ function Clock() {
 
 export const PATREON_URL = "https://www.patreon.com/17370759/join";
 
-export function Layout({ children, wide }: { children: ReactNode; wide?: boolean }) {
+export function Layout({ children, wide, hideSupportFooter }: { children: ReactNode; wide?: boolean; hideSupportFooter?: boolean }) {
   const { session, profile, isAdmin, isOwner, isMember, isLeader } = useAuth();
   const links: [string, string, string][] = [["/", "◆", "Home"], ["/svs/schedule", "▶", "SVS"], ["/transfer", "⇄", "Transfer"]];
   if (isMember) links.push(["/svs", "◈", "My SVS"]);
@@ -48,9 +48,9 @@ export function Layout({ children, wide }: { children: ReactNode; wide?: boolean
         </div>
       </div>
       <main className={wide ? "wide" : ""}>{children}</main>
-      <footer className="site-footer">
+      {!hideSupportFooter && <footer className="site-footer">
         <a href={PATREON_URL} target="_blank" rel="noopener noreferrer">♥ Support State 3915 on Patreon</a>
-      </footer>
+      </footer>}
       <nav className="bottom-nav">
         {links.map(([to, ico, l]) => <NavLink key={to} to={to} end={to === "/" || to === "/svs"}><span className="ico">{ico}</span><br />{l}</NavLink>)}
       </nav>

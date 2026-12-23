@@ -13,7 +13,7 @@ export function Home() {
       .order("published_at", { ascending: false }).limit(20).then(({ data }) => setNews(data ?? []));
   }, []);
   return (
-    <Layout>
+    <Layout hideSupportFooter>
       <div className="ops-hero">
         <div className="ops-hero-scene" style={{ ["--art" as string]: "url('/art/hero.jpg')" }}><span className="snowfall" /><span className="vignette" /></div>
         <div className="ops-hero-content">
@@ -39,6 +39,12 @@ export function Home() {
           </Link>
         ))}
       </div>
+      <h2>Announcements</h2>
+      {news.length === 0 && <p className="muted">No announcements yet.</p>}
+      {news.map((n) => (
+        <div key={n.id} className="card news-item"><b>{n.title}</b> <span className="muted">{utc(n.published_at)}</span>
+          <div style={{ whiteSpace: "pre-wrap", marginTop: 6 }}>{n.body}</div></div>
+      ))}
       <div className="card support-card">
         <div>
           <h2>Support State 3915</h2>
@@ -46,12 +52,6 @@ export function Home() {
         </div>
         <a className="button" href={PATREON_URL} target="_blank" rel="noopener noreferrer">♥ Support on Patreon</a>
       </div>
-      <h2>Announcements</h2>
-      {news.length === 0 && <p className="muted">No announcements yet.</p>}
-      {news.map((n) => (
-        <div key={n.id} className="card news-item"><b>{n.title}</b> <span className="muted">{utc(n.published_at)}</span>
-          <div style={{ whiteSpace: "pre-wrap", marginTop: 6 }}>{n.body}</div></div>
-      ))}
     </Layout>
   );
 }
