@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AdminShell } from "./Admin";
+import { Layout } from "../../components/ui";
+import { useAuth } from "../../lib/auth";
+import { Link } from "react-router-dom";
 import { supabase, errText, rpc } from "../../lib/supabase";
 import { ErrorLine } from "../../components/ui";
 
@@ -29,6 +31,7 @@ async function fetchBoard(board: string): Promise<Snapshot> {
 }
 
 export function StateAnalytics() {
+  const { isAdmin } = useAuth();
   const [mode, setMode] = useState<"boards" | "combined" | "svs">("boards");
   const [board, setBoard] = useState<string>("personal_power");
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -44,6 +47,7 @@ export function StateAnalytics() {
 
   useEffect(() => {
     let active = true;
+    if (!isAdmin) { setMode("boards"); setScores([]); return; }
     supabase.from("svs_events").select("id,title").order("prep_starts_at", { ascending: false })
       .then(({ data, error }) => {
         if (!active || error) return;
@@ -51,7 +55,7 @@ export function StateAnalytics() {
         setEvents(list); setEvent(list[0]?.id ?? "");
       });
     return () => { active = false; request.current++; };
-  }, []);
+  }, [isAdmin]);
 
   function changeMode(next: typeof mode) {
     request.current++; setMode(next); setBusy(false); setErr(""); setQuery("");
@@ -121,14 +125,15 @@ export function StateAnalytics() {
   }
 
   const count = mode === "boards" ? snapshot?.rows.length ?? 0 : mode === "combined" ? ranked.length : svs.length;
-  return <AdminShell>
+  return <Layout>
+    {isAdmin && <Link to="/admin" className="admin-back">← ADMIN</Link>}
     <h1>State Analytics</h1>
-    <p className="muted">Restricted to state administrators. State 3915 rankings and reported SvS performance.</p>
+    <p className="muted">Restricted to the Owner and individually approved accounts.</p>
     <div className="card">
       <div className="row">
         <button className={mode === "boards" ? "" : "secondary"} onClick={() => changeMode("boards")}>Leaderboards</button>
         <button className={mode === "combined" ? "" : "secondary"} onClick={() => changeMode("combined")}>Combined ranking</button>
-        <button className={mode === "svs" ? "" : "secondary"} onClick={() => changeMode("svs")}>SvS prep</button>
+        {isAdmin && <button className={mode === "svs" ? "" : "secondary"} onClick={() => changeMode("svs")}>SvS prep</button>}
       </div>
       <div className="row" style={{ marginTop: 14, alignItems: "end" }}>
         {mode === "boards" && <label>Ranking category<select value={board} onChange={e => changeBoard(e.target.value)}>
@@ -168,5 +173,5 @@ export function StateAnalytics() {
       </div>
       {!count && !busy && <p className="muted">No rankings loaded. Select a category and load rankings.</p>}
     </div>
-  </AdminShell>;
+  </Layout>;
 }
