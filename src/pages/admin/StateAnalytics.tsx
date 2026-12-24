@@ -4,6 +4,7 @@ import { useAuth } from "../../lib/auth";
 import { Link } from "react-router-dom";
 import { supabase, errText, rpc } from "../../lib/supabase";
 import { ErrorLine } from "../../components/ui";
+import { StateIntelligence } from "./StateIntelligence";
 
 const BOARDS = [
   ["personal_power", "Chief power"], ["kills", "Kills"], ["furnace", "Furnace"],
@@ -32,7 +33,7 @@ async function fetchBoard(board: string): Promise<Snapshot> {
 
 export function StateAnalytics() {
   const { isAdmin } = useAuth();
-  const [mode, setMode] = useState<"boards" | "combined" | "svs">("boards");
+  const [mode, setMode] = useState<"boards" | "combined" | "svs" | "intelligence">("boards");
   const [board, setBoard] = useState<string>("personal_power");
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [combined, setCombined] = useState<{ power: Snapshot; kills: Snapshot } | null>(null);
@@ -47,7 +48,7 @@ export function StateAnalytics() {
 
   useEffect(() => {
     let active = true;
-    if (!isAdmin) { setMode("boards"); setScores([]); return; }
+    if (!isAdmin) { setMode(m => m === "svs" ? "boards" : m); setScores([]); return; }
     supabase.from("svs_events").select("id,title").order("prep_starts_at", { ascending: false })
       .then(({ data, error }) => {
         if (!active || error) return;
@@ -133,8 +134,10 @@ export function StateAnalytics() {
       <div className="row">
         <button className={mode === "boards" ? "" : "secondary"} onClick={() => changeMode("boards")}>Leaderboards</button>
         <button className={mode === "combined" ? "" : "secondary"} onClick={() => changeMode("combined")}>Combined ranking</button>
+        <button className={mode === "intelligence" ? "" : "secondary"} onClick={() => changeMode("intelligence")}>State Intelligence</button>
         {isAdmin && <button className={mode === "svs" ? "" : "secondary"} onClick={() => changeMode("svs")}>SvS prep</button>}
       </div>
+      {mode !== "intelligence" && <>
       <div className="row" style={{ marginTop: 14, alignItems: "end" }}>
         {mode === "boards" && <label>Ranking category<select value={board} onChange={e => changeBoard(e.target.value)}>
           {BOARDS.map(([key,label]) => <option key={key} value={key}>{label}</option>)}
@@ -152,7 +155,9 @@ export function StateAnalytics() {
       {mode === "boards" && <p className="muted">Provider: Whiteout Stats. Data may be cached upstream; refresh time is the retrieval time, not the in-game update time.</p>}
       {mode === "svs" && <p className="muted">Based on submitted website prep scores for the selected event, not estimated bag points or a verified game leaderboard.</p>}
       <ErrorLine e={err}/>
+      </>}
     </div>
+    {mode === "intelligence" ? <StateIntelligence/> : <>
     <div className="stats">
       <div className="stat"><b>{count}</b><span>Ranked records</span></div>
       <div className="stat"><b>3915</b><span>State</span></div>
@@ -173,5 +178,6 @@ export function StateAnalytics() {
       </div>
       {!count && !busy && <p className="muted">No rankings loaded. Select a category and load rankings.</p>}
     </div>
+    </>}
   </Layout>;
 }
