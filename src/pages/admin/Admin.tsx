@@ -7,7 +7,7 @@ import { useAuth } from "../../lib/auth";
 // Admin dashboards: landing page cards + per-dashboard navigation (no scrolling tab bar).
 export const DASHBOARDS: { key: string; title: string; desc: string; accent: string; links: [string, string][] }[] = [
   { key: "state", title: "State Dashboard", desc: "State settings, alliances and member accounts.", accent: "#7c3aed",
-    links: [["/admin/state-settings", "State Settings"], ["/admin/alliances", "State Alliances"], ["/admin/members", "Members"]] },
+    links: [["/admin/state-settings", "State Settings"], ["/admin/alliances", "State Alliances"], ["/admin/members", "Members"], ["/calendar", "State Event Calendar"]] },
   { key: "analytics", title: "State Analytics", desc: "Private state rankings, combined scores and reported SvS prep performance.", accent: "#38bdf8",
     links: [["/admin/state-analytics", "State Analytics"]] },
   { key: "advanced-intelligence", title: "Advanced Intelligence", desc: "Owner and site admins only. Alliance rosters, player profiles, military and power intelligence.", accent: "#a78bfa",
