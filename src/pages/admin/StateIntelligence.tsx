@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { supabase, errText } from "../../lib/supabase";
+import { errText } from "../../lib/supabase";
+import { analyticsRequest } from "../../lib/analytics";
 
 type Metric = number | string | null;
 type Overview = Record<string, Metric>;
@@ -20,14 +21,7 @@ const time = (v: number | null) => v == null ? "—" : new Date(v * 1000).toISOS
 const date = (v: string | null) => v ? v.slice(0,10) : "—";
 
 async function fetchIntel<T>(board: string): Promise<Snapshot<T>> {
-  const { data, error } = await supabase.functions.invoke("state-analytics", { body: { board } });
-  if (error) {
-    let message = error.message;
-    if (error.context instanceof Response) {
-      try { message = (await error.context.json()).error ?? message; } catch { /* default */ }
-    }
-    throw new Error(message);
-  }
+  const data=await analyticsRequest<Snapshot<T>>({board});
   if (!data?.data || !data.fetchedAt) throw new Error("Unexpected provider response.");
   return data as Snapshot<T>;
 }
@@ -49,6 +43,7 @@ export function StateIntelligence() {
   const [overview, setOverview] = useState<FetchState<Overview>>({loading:true});
   const [facilities, setFacilities] = useState<FetchState<Facilities>>({loading:true});
   const [history, setHistory] = useState<FetchState<History>>({loading:true});
+  const [section,setSection]=useState<"overview"|"facilities"|"history">("overview");
   const [filter, setFilter] = useState("");
   const [search, setSearch] = useState("");
   const [now, setNow] = useState(Date.now());
@@ -71,9 +66,6 @@ export function StateIntelligence() {
   const rows = (f?.facilities ?? []).filter(r => (!filter || r.state === filter) &&
     ((r.name ?? "")+" "+(r.owner?.abbr ?? "")+" "+(r.owner?.name ?? "")).toLowerCase().includes(search.trim().toLowerCase()));
   const statuses = [...new Set((f?.facilities ?? []).map(r=>r.state).filter((v):v is string=>!!v))].sort();
-  const powerKeys = [["Troop power","troop_power"],["Building power","building_power"],["Research power","research_power"],
-    ["Hero total","hero_total"],["Chief gear","chief_gear_power"],["Chief charms","chief_charm_power"],["Pet power","pet_power"]];
-  const max = Math.max(1,...powerKeys.map(([,key])=>typeof o?.[key]==="number" ? Number(o[key]) : 0));
   const remaining = (f: Facility) => {
     if (f.end_time == null || f.end_time<=0) return "—";
     const minutes=Math.ceil((f.end_time*1000-now)/60000);
@@ -81,7 +73,8 @@ export function StateIntelligence() {
     return Math.floor(minutes/60)+"h "+minutes%60+"m remaining";
   };
   return <>
-    <div className="card">
+    <div className="card"><div className="row" style={{flexWrap:"wrap"}}>{(["overview","facilities","history"] as const).map(t=><button key={t} className={section===t?"":"secondary"} onClick={()=>setSection(t)}>{t==="overview"?"State Overview":t==="facilities"?"Facility Control":"SvS History"}</button>)}</div></div>
+    {section==="overview" && <div className="card">
       <div className="row" style={{justifyContent:"space-between"}}><h2>State Intelligence — 3915</h2>
         <button disabled={overview.loading || facilities.loading || history.loading} onClick={() => void refresh()}>Refresh intelligence</button>
       </div>
@@ -93,18 +86,10 @@ export function StateIntelligence() {
           ["Power gained (7 days)",o.power_gain_7d],["Power rank",o.power_rank],
           ["Activity rank",o.activity_rank],["State age (days)",o.age_days],["Provider health indicator",o.health],["Active (7 days)",o.active_7d],["Active (14 days)",o.active_14d],["Active (30 days)",o.active_30d]])}
         <p className="muted">Active means a tracked chief increased power or furnace level during that window; it is not a login or online count.</p>
-        <h2>State power breakdown</h2>
-        <div style={{display:"grid",gap:10}}>
-          {powerKeys.map(([label,key])=><div key={key} style={{display:"grid",gridTemplateColumns:"minmax(95px, 1fr) minmax(90px, 3fr)",gap:8,alignItems:"center"}}>
-            <span>{label}</span><div><div style={{textAlign:"right",fontSize:12}}>{format(o[key])}</div>
-              <div style={{height:7,background:"var(--panel-2)",borderRadius:4,overflow:"hidden"}}><div style={{height:"100%",background:"var(--accent-purple)",width:(typeof o[key]==="number" ? Math.max(0,Number(o[key])/max*100):0)+"%"}}/></div></div>
-          </div>)}
-        </div>
-        <p className="muted">Individual categories are provider totals; they need not sum to overall state power.</p>
       </>}
-    </div>
-    <div className="card">
-      <h2>Facility control</h2>{status(facilities)}
+    </div>}
+    {section==="facilities" && <div className="card">
+      <div className="row" style={{justifyContent:"space-between"}}><h2>Facility control</h2><button disabled={facilities.loading} onClick={()=>void refresh()}>Refresh</button></div>{status(facilities)}
       {f && <>
         {tiles([["Facilities returned",f.facilities.length],["Protected",f.facilities.filter(r=>r.state==="protected").length],
           ["Vulnerable (reported)",f.facilities.filter(r=>r.state==="vulnerable").length],
@@ -127,9 +112,9 @@ export function StateIntelligence() {
         </tbody></table></div>
         {!rows.length && <p className="muted">No matching facilities.</p>}
       </>}
-    </div>
-    <div className="card">
-      <h2>SvS history</h2>{status(history)}
+    </div>}
+    {section==="history" && <div className="card">
+      <div className="row" style={{justifyContent:"space-between"}}><h2>SvS history</h2><button disabled={history.loading} onClick={()=>void refresh()}>Refresh</button></div>{status(history)}
       {h && <>
         {tiles([["Prep wins",h.prep_won],["Prep losses",h.prep_lost],["Castle victories",h.castle_won],["Castle losses",h.castle_lost],["Castle defended",h.castle_held]])}
         <div style={{overflowX:"auto"}}><table className="simple"><thead><tr><th>Date (UTC)</th><th>Opponent</th><th>Prep</th><th>Castle</th><th>3915 prep</th><th>Opponent prep</th><th>Result</th></tr></thead><tbody>
@@ -140,6 +125,6 @@ export function StateIntelligence() {
         {!h.svs.length && <p className="muted">No recorded SvS history.</p>}
         <p className="muted">Historical coverage varies. Missing scores are shown as dashes rather than zero.</p>
       </>}
-    </div>
+    </div>}
   </>;
 }
