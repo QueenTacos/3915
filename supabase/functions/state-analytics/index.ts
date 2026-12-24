@@ -105,16 +105,20 @@ Deno.serve(async (req) => {
     const advanced = advancedActions.has(board) || detailedBoards.has(board);
     const intel = typeof board === "string" && Object.hasOwn(intelPaths,board);
     if (!advanced && !boards.has(board) && !intel) return json(400,{error:"Unsupported analytics request."});
-    // Use server-held credentials for authoritative role lookups, not user claims or alliance ranks.
+    // The project's service role intentionally lacks table SELECT. Use the verified
+    // caller's JWT with the existing owner-only RPC and self-read RLS policies.
+    const anonKey=Deno.env.get("SUPABASE_ANON_KEY");
+    if (!anonKey) return json(503,{error:"Analytics authentication is not configured."});
+    const caller=createClient(url,anonKey,{auth:{persistSession:false,autoRefreshToken:false},global:{headers:{Authorization:"Bearer "+token}}});
     const [owner, admin, grant, profile] = await Promise.all([
-      db.from("core_owner").select("user_id").eq("user_id",uid).maybeSingle(),
-      db.from("core_admins").select("status").eq("user_id",uid).maybeSingle(),
-      db.from("state_analytics_access").select("user_id").eq("user_id",uid).maybeSingle(),
-      db.from("core_profiles").select("account_status,account_class,must_change_password").eq("user_id",uid).maybeSingle(),
+      caller.rpc("core_list_admins"),
+      caller.from("core_admins").select("status").eq("user_id",uid).maybeSingle(),
+      caller.from("state_analytics_access").select("user_id").eq("user_id",uid).maybeSingle(),
+      caller.from("core_profiles").select("account_status,account_class,must_change_password").eq("user_id",uid).maybeSingle(),
     ]);
-    if (owner.error || admin.error || grant.error || profile.error) return json(503,{error:"Unable to verify access."});
+    if (admin.error || grant.error || profile.error) return json(503,{error:"Unable to verify access."});
     const active=profile.data?.account_status==="active";
-    const isOwner=!!owner.data;
+    const isOwner=!owner.error;
     const isSiteAdmin=active && admin.data?.status==="active";
     const allowed=!!profile.data && !profile.data.must_change_password && (advanced
       ? active && (isOwner || isSiteAdmin)
