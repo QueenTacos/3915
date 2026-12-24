@@ -4,11 +4,12 @@ import { Layout, ErrorLine } from "../../components/ui";
 import { useAuth } from "../../lib/auth";
 import { errText } from "../../lib/supabase";
 import { analyticsRequest } from "../../lib/analytics";
+import { SvSScouting } from "./SvSScouting";
 
 type Item = Record<string, any>;
 type Snapshot = {data?: Item; rows?: Item[]; fetchedAt:string; source:string};
-type Mode = "alliances"|"players"|"power"|"military"|"rankings";
-const modes: [Mode,string][]=[["alliances","Alliance Management"],["players","Player Intelligence"],["power","Power Breakdowns"],["military","Military Intelligence"],["rankings","Detailed Rankings"]];
+type Mode = "alliances"|"players"|"power"|"military"|"rankings"|"scouting";
+const modes: [Mode,string][]=[["alliances","Alliance Management"],["players","Player Intelligence"],["power","Power Breakdowns"],["military","Military Intelligence"],["rankings","Detailed Rankings"],["scouting","SvS Scouting"]];
 const powerKeys: [string,string][]=[["Troop power","troop_power"],["Building power","building_power"],["Research power","research_power"],["Hero power","hero_power"],["Hero gear power","hero_gear_power"],["Hero total (includes gear)","hero_total_power"],["Chief equipment","chief_gear_power"],["Chief charms","chief_charm_power"],["Pet power","pet_power"],["Expert power","expert_power"]];
 const detailedBoards: [string,string][]=[["troop_power","Troop power"],["building_power","Building power"],["research_power","Research power"],["hero_total","Hero total"],["hero_no_equip","Hero power without gear"],["hero_equip","Hero gear power"],["chief_gear","Chief gear"],["chief_charm","Chief charms"],["pet_power","Pet power"],["migrant_score","Migration score"],["master_power","Expert power"]];
 const fmt=(v:unknown):string=>v==null||v===""?"—":typeof v==="number"?v.toLocaleString("en-US"):String(v);
@@ -22,7 +23,7 @@ function Roster({data,openPlayer}:{data:Item;openPlayer:(id:string)=>void}){
   const rows=list(data.members);const ranks=[...new Set(rows.map(p=>p.alliance_rank_label ?? p.alliance_rank).filter(v=>v!=null).map(String))];
   const filtered=rows.filter(p=>(!rank||String(p.alliance_rank_label??p.alliance_rank)===rank)&&[p.nick_name,p.chief_id].map(fmt).join(" ").toLowerCase().includes(search.toLowerCase())).sort((a,b)=>Number(b.power??0)-Number(a.power??0));
   function download(){const cell=(v:unknown)=>{const s=String(v??"");return '"'+(/^[=+\-@\t\r\n]/.test(s)?"'"+s:s).replace(/"/g,'""')+'"';};const output=[["Gamer ID","Name","Rank","Power","Kills","Furnace"],...filtered.map(p=>[p.chief_id,p.nick_name,p.alliance_rank_label??p.alliance_rank,p.power,p.kills,p.furnace_level])].map(r=>r.map(cell).join(",")).join("\r\n");
-    const u=URL.createObjectURL(new Blob([output],{type:"text/csv;charset=utf-8"}));const el=document.createElement("a");el.href=u;el.download="3915-"+a.abbr+"-roster.csv";el.click();setTimeout(()=>URL.revokeObjectURL(u),1000);}
+    const u=URL.createObjectURL(new Blob([output],{type:"text/csv;charset=utf-8"}));const el=document.createElement("a");el.href=u;el.download=String(a.kid??"3915")+"-"+a.abbr+"-roster.csv";el.click();setTimeout(()=>URL.revokeObjectURL(u),1000);}
   return <div className="card"><h2>[{fmt(a.abbr)}] {fmt(a.name)}</h2><Facts items={[["Leader",a.leader_name],["Alliance power",a.power],["Power rank",a.power_rank],["Reported members",a.count],["Roster returned",rows.length]]}/>
     <div className="row"><label>Search member<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Name or Gamer ID"/></label><label>Alliance rank<select value={rank} onChange={e=>setRank(e.target.value)}><option value="">All ranks</option>{ranks.map(r=><option key={r}>{r}</option>)}</select></label><button className="secondary" disabled={!filtered.length} onClick={download}>Export roster CSV</button></div>
     <p className="muted">{filtered.length} matching members. Stored roster; coverage and freshness can vary.</p>
@@ -50,6 +51,7 @@ function AdvancedWorkspace(){
   return <Layout wide><Link className="admin-back" to="/admin">← ADMIN</Link><h1>Advanced Intelligence</h1><p className="muted">🔒 Owner and active site administrators only · State 3915</p>
     {access!==true?<div className="card">{access===null?<p>Verifying access…</p>:<><p>Advanced Intelligence access could not be verified.</p><ErrorLine e={err}/><button onClick={()=>location.reload()}>Retry</button></>}</div>:<>
     <div className="card"><div className="row" style={{flexWrap:"wrap"}}>{modes.map(([key,label])=><button key={key} className={mode===key?"":"secondary"} onClick={()=>switchMode(key)}>{label}</button>)}</div></div>
+    {mode==="scouting"?<SvSScouting renderRoster={(data,openPlayer)=><Roster data={data} openPlayer={openPlayer}/>} renderProfile={data=><Profile data={data} military={false}/>} renderPower={data=><Power data={data}/>}/>:<>
     <div className="card"><form onSubmit={e=>{e.preventDefault();void lookup();}}><div className="row" style={{alignItems:"end",flexWrap:"wrap"}}>
       {mode==="alliances"?<label>Exact alliance tag<input value={tag} maxLength={8} placeholder="e.g. YUM" onChange={e=>setTag(e.target.value)}/></label>:mode==="rankings"?<label>Ranking category<select value={board} onChange={e=>{setBoard(e.target.value);setSnapshot(null);}}>{detailedBoards.map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>:<label>Gamer ID<input value={id} inputMode="numeric" maxLength={20} placeholder="In-game Chief ID" onChange={e=>setId(e.target.value)}/></label>}
       <button type="submit" disabled={busy||(mode==="alliances"?!/^[A-Za-z0-9]{1,8}$/.test(tag.trim()):mode!=="rankings"&&!/^[1-9][0-9]{0,19}$/.test(id.trim()))}>{busy?"Loading…":mode==="alliances"?"Load roster":mode==="rankings"?"Load ranking":"Load player"}</button>
@@ -57,6 +59,7 @@ function AdvancedWorkspace(){
     </div></form><p className="muted">Whiteout Stats data may be cached, hidden, or incomplete. Refresh on demand; no automatic bulk player scans.</p><ErrorLine e={err}/></div>
     {directory&&<><Freshness snapshot={directory}/><Directory key={mode} rows={directory.rows??[]} alliance={mode==="alliances"} onPick={value=>{if(mode==="alliances"){setTag(value);void load("advanced_roster",{tag:value});}else player(value);}}/></>}
     {snapshot&&<><Freshness snapshot={snapshot}/>{mode==="alliances"&&snapshot.data&&<Roster key={snapshot.fetchedAt} data={snapshot.data} openPlayer={player}/>}{(mode==="players"||mode==="military")&&snapshot.data&&<Profile key={snapshot.fetchedAt} data={snapshot.data} military={mode==="military"}/>}{mode==="power"&&snapshot.data&&<Power data={snapshot.data}/>}{mode==="rankings"&&<Directory rows={snapshot.rows??[]} alliance={false} onPick={player}/>}</>}
+    </>}
     </>}
   </Layout>;
 }
