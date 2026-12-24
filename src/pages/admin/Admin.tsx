@@ -16,7 +16,7 @@ export const DASHBOARDS: { key: string; title: string; desc: string; accent: str
     links: [["/admin/svs", "Events & Schedule"], ["/admin/svs/bags", "Bag Submissions"], ["/admin/svs/signups", "Battle Signups"],
       ["/admin/svs/appointments", "Position Appointments"], ["/admin/svs/scores", "Scores"]] },
   { key: "transfer", title: "Transfer Dashboard", desc: "Applications, groups, capacity, invitations and cycles.", accent: "#22d3ee",
-    links: [["/admin/transfer", "Overview"], ["/admin/roster", "Master Roster"], ["/admin/groups", "Groups"], ["/admin/capacity", "Alliance Capacity"],
+    links: [["/admin/transfer", "Overview"], ["/admin/transfer/management", "Recruitment Management"], ["/admin/roster", "Master Roster"], ["/admin/groups", "Groups"], ["/admin/capacity", "Alliance Capacity"],
       ["/admin/invitations", "Invitations"], ["/admin/cycles", "Cycles & Settings"]] },
   { key: "alliance", title: "Alliance Dashboard", desc: "Alliance rosters, ranks, R4 administrators and SVS bag submission status.", accent: "#3ecf8e",
     links: [["/alliance", "Alliance Dashboard"]] },
