@@ -5,6 +5,7 @@ import "./styles.css";
 import { AuthProvider } from "./lib/auth";
 import { Guard } from "./components/ui";
 import { Home, SvsSchedule, Transfer, Login, Register, Account } from "./pages/public/Public";
+import StateCalendar from "./pages/StateCalendar";
 import { MemberSvs } from "./pages/member/Svs";
 import { GroupPage } from "./pages/leader/Group";
 import { AdminHome, Overview, Members, StateAlliances, Content, AuditHistory } from "./pages/admin/Admin";
@@ -25,6 +26,7 @@ createRoot(document.getElementById("root")!).render(
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/svs/schedule" element={<SvsSchedule />} />
+          <Route path="/calendar" element={<Guard need="calendar"><StateCalendar /></Guard>} />
           <Route path="/transfer" element={<Transfer />} />
           <Route path="/login" element={<Login />} />
           <Route path="/register" element={<Register />} />

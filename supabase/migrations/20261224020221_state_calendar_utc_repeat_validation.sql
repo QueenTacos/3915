@@ -1,0 +1,2 @@
+alter table public.state_calendar_events add constraint calendar_repeat_limit_present check (repeat_every_days=0 or repeat_until is not null);
+alter function public.state_calendar_greg_due(text) set timezone='UTC';

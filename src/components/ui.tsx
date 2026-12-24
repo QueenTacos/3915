@@ -15,6 +15,7 @@ export const PATREON_URL = "https://www.patreon.com/17370759/join";
 export function Layout({ children, wide, hideSupportFooter }: { children: ReactNode; wide?: boolean; hideSupportFooter?: boolean }) {
   const { session, profile, isAdmin, isOwner, isMember, isLeader, hasAnalytics } = useAuth();
   const links: [string, string, string][] = [["/", "◆", "Home"], ["/svs/schedule", "▶", "SVS"], ["/transfer", "⇄", "Transfer"]];
+  if (isMember || isAdmin) links.push(["/calendar", "▦", "Calendar"]);
   if (isMember) links.push(["/svs", "◈", "My SVS"]);
   if (isMember) links.push(["/alliance", "⛨", "Alliance"]);
   if (isLeader) links.push(["/group", "⚑", "Group"]);
@@ -59,13 +60,13 @@ export function Layout({ children, wide, hideSupportFooter }: { children: ReactN
   );
 }
 
-type Need = "signedIn" | "member" | "leader" | "admin" | "owner" | "analytics";
+type Need = "calendar" | "signedIn" | "member" | "leader" | "admin" | "owner" | "analytics";
 export function Guard({ need, children }: { need: Need; children: ReactNode }) {
   const a = useAuth();
   if (a.loading || (need === "analytics" && a.analyticsLoading)) return <Layout><p className="muted">Loading…</p></Layout>;
   if (!a.session) return <Navigate to="/login" replace />;
   if (a.profile?.must_change_password) return <Navigate to="/account?change=1" replace />;
-  const ok = need === "signedIn" || (need === "member" && a.isMember) || (need === "leader" && a.isLeader)
+  const ok = (need === "calendar" && (a.isMember || a.isAdmin)) || need === "signedIn" || (need === "member" && a.isMember) || (need === "leader" && a.isLeader)
     || (need === "admin" && a.isAdmin) || (need === "owner" && a.isOwner) || (need === "analytics" && a.hasAnalytics);
   if (!ok) return <Layout><div className="card">You do not have access to this page.</div></Layout>;
   return <>{children}</>;
