@@ -10,8 +10,9 @@ const cors = {
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), {
   status, headers: { ...cors, "Content-Type": "application/json" },
 });
-const boards = new Set(["personal_power", "kills", "furnace", "hero_total", "troop_power",
-  "chief_gear", "chief_charm", "pet_power", "labyrinth", "alliance_power", "alliance_kills"]);
+const boards = new Set(["personal_power","kills","furnace","labyrinth","alliance_power","alliance_kills"]);
+const detailedBoards = new Set(["hero_total","hero_no_equip","hero_equip","troop_power","building_power","research_power","chief_gear","chief_charm","pet_power","migrant_score","master_power"]);
+const advancedActions = new Set(["advanced_access","advanced_roster","advanced_player","advanced_power","advanced_alliance_list","advanced_player_list"]);
 const intelPaths: Record<string,string> = {
   state_overview: "", state_facilities: "/facilities", state_history: "/svs/history",
 };
@@ -26,8 +27,7 @@ function intelligence(board: string, raw: any) {
     if (Number(s.kid) !== 3915) throw new Error("Wrong state or missing state details");
     return { ...pickNumbers(s, ["kid","player_count","located","active_players","active_7d","active_14d","active_30d",
       "alliance_count","age_days","power","avg_power","power_rank","activity_rank","power_gain_7d","tc_pushers_7d",
-      "kills","alliance_power","alliance_kills","troop_power","building_power","research_power","hero_total",
-      "hero_no_equip","hero_equip","chief_gear_power","chief_charm_power","pet_power"]),
+      "kills","alliance_power","alliance_kills"]),
       health: num(s.health) ?? str(s.health), name: str(s.name), opened_on: str(s.opened_on),
     };
   }
@@ -52,6 +52,40 @@ function intelligence(board: string, raw: any) {
       })) : [],
     })) };
 }
+
+const scalar = (v: unknown) => typeof v === "boolean" ? v : num(v) ?? str(v);
+const fields = (obj: any, keys: string[]) => Object.fromEntries(keys.map(k=>[k,scalar(obj?.[k])]));
+const listOf = (v: unknown, cap=250): any[] => Array.isArray(v) ? v.slice(0,cap) : [];
+const idValue = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v>0 ? String(v) : typeof v==="string" && /^[0-9]{1,20}$/.test(v) ? v : null;
+const identity = (p: any) => ({...fields(p,["nick_name","kid","power","kills","furnace_level","vip","alliance_rank","alliance_rank_label"]),chief_id:idValue(p?.chief_id ?? p?.fid)});
+const statsKeys = ["troop_power","building_power","research_power","hero_power","hero_gear_power","hero_total_power","chief_gear_power","chief_charm_power","pet_power","expert_power"];
+function advancedData(board: string, raw: any, tag: string, id: string) {
+  const meta = fields(raw,["fresh","cached_at","age_seconds","refresh","retry_after"]);
+  if (board==="advanced_roster") {
+    const a=raw.alliance;
+    if (!a || Number(a.kid)!==3915 || a.abbr!==tag || !Array.isArray(raw.members)) throw new Error("Unrecognized alliance roster");
+    return {...meta, alliance:{...fields(a,["name","abbr","kid","power","count","leader_name","power_rank"]),leader_chief_id:idValue(a.leader_chief_id)},
+      members:listOf(raw.members,250).filter(m=>m.kid==null || Number(m.kid)===3915).map(identity)};
+  }
+  const p=board==="advanced_player"?raw.player:raw;
+  if (!p || Number(p.kid)!==3915 || idValue(p.chief_id ?? p.fid ?? raw.chief_id)!==id) return null;
+  if (board==="advanced_power") {
+    return {...meta,player:identity(p),stats:raw.stats==null?null:Object.fromEntries(statsKeys.map(k=>[k,raw.stats[k]==null?null:fields(raw.stats[k],["value","rank"])])),updated_at:num(raw.stats?.updated_at)};
+  }
+  const heroes=raw.heroes ?? p.heroes;
+  const ranks=raw.ranks ?? p.ranks;
+  const gear=raw.chief_gear ?? p.chief_gear;
+  const troops=raw.troops ?? p.troops;
+  return {...meta, player:{...identity(p),alliance:p.alliance?fields(p.alliance,["abbr","name","rank","rank_label","power","count","leader_name"]):null},
+    ranks:ranks?fields(ranks,["power_rank","kills_rank","furnace_rank","migrant_score","migrant_rank","labyrinth","labyrinth_rank"]):null,
+    heroes:listOf(heroes,20).map(h=>({...fields(h,["name","level","star","stars","star_label","quality","power","position","exclusive_gear_level"]),
+      exclusive_gear:h.exclusive_gear?fields(h.exclusive_gear,["name","level"]):null,
+      gear:listOf(h.gear,12).map(g=>fields(g,["slot","name","enhancement_level","refine_level","gear_level","quality_label"]))})),
+    chief_gear:gear?{hidden:gear.hidden===true,message:str(gear.message),items:listOf(gear.items,20).map(g=>({...fields(g,["slot","name","quality","tier","star","strength_level","score","combat"]),gems:listOf(g.gems,12).map(gem=>fields(gem,["slot","id"]))}))}:null,
+    troops:listOf(Array.isArray(troops)?troops:troops?.troops,12).map(t=>fields(t,["type","tier","fire_crystal_level"])),
+    troops_checked_at:num(raw.troops_checked_at ?? p.troops_checked_at ?? troops?.troops_checked_at)};
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
   if (req.method !== "POST") return json(405, { error: "Method not allowed" });
@@ -64,34 +98,42 @@ Deno.serve(async (req) => {
   try {
     const { data: auth, error: authError } = await db.auth.getUser(token);
     if (authError || !auth.user) return json(401, { error: "Sign in required." });
-    // Owner or expressly granted member. Never trust client roles.
     const uid = auth.user.id;
-    const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
-    if (!anonKey) return json(503, { error: "Analytics authentication is not configured." });
-    const caller = createClient(url, anonKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-      global: { headers: { Authorization: "Bearer " + token } },
-    });
-    // Use the existing owner-only RPC and the dedicated grant table.
-    // Caller JWT and existing RLS policies decide access; no new grants.
-    const [owner, grant, profile] = await Promise.all([
-      caller.rpc("core_list_admins"),
-      caller.from("state_analytics_access").select("user_id").eq("user_id", uid).maybeSingle(),
-      caller.from("core_profiles").select("account_status,account_class,must_change_password").eq("user_id", uid).maybeSingle(),
+    let body: any;
+    try { body = await req.json(); } catch { return json(400,{error:"Invalid request."}); }
+    const board = body?.board;
+    const advanced = advancedActions.has(board) || detailedBoards.has(board);
+    const intel = typeof board === "string" && Object.hasOwn(intelPaths,board);
+    if (!advanced && !boards.has(board) && !intel) return json(400,{error:"Unsupported analytics request."});
+    // Use server-held credentials for authoritative role lookups, not user claims or alliance ranks.
+    const [owner, admin, grant, profile] = await Promise.all([
+      db.from("core_owner").select("user_id").eq("user_id",uid).maybeSingle(),
+      db.from("core_admins").select("status").eq("user_id",uid).maybeSingle(),
+      db.from("state_analytics_access").select("user_id").eq("user_id",uid).maybeSingle(),
+      db.from("core_profiles").select("account_status,account_class,must_change_password").eq("user_id",uid).maybeSingle(),
     ]);
-    if (grant.error || profile.error) return json(503, { error: "Unable to verify access." });
-    if (!profile.data || profile.data.must_change_password ||
-        (owner.error && !(grant.data && profile.data.account_status === "active" && profile.data.account_class === "state_member")))
-      return json(403, { error: "State Analytics requires individual Owner approval." });
-    let board: string;
-    try { board = (await req.json()).board; } catch { return json(400, { error: "Invalid request." }); }
-    const intel = typeof board === "string" && Object.hasOwn(intelPaths, board);
-    if (!boards.has(board) && !intel) return json(400, { error: "Unsupported analytics request." });
+    if (owner.error || admin.error || grant.error || profile.error) return json(503,{error:"Unable to verify access."});
+    const active=profile.data?.account_status==="active";
+    const isOwner=!!owner.data;
+    const isSiteAdmin=active && admin.data?.status==="active";
+    const allowed=!!profile.data && !profile.data.must_change_password && (advanced
+      ? active && (isOwner || isSiteAdmin)
+      : isOwner || (active && profile.data.account_class==="state_member" && !!grant.data));
+    if (!allowed) return json(403,{error:advanced?"Advanced Intelligence is restricted to the Owner and active site admins.":"State Analytics requires individual Owner approval."});
+    if (board==="advanced_access") return json(200,{data:{allowed:true}});
+    const tag=typeof body.tag==="string"?body.tag.trim():"";
+    const id=typeof body.id==="string"?body.id.trim():"";
+    if (board==="advanced_roster" && !/^[A-Za-z0-9]{1,8}$/.test(tag)) return json(400,{error:"Enter the exact alliance tag."});
+    if ((board==="advanced_player" || board==="advanced_power") && !/^[1-9][0-9]{0,19}$/.test(id)) return json(400,{error:"Enter a valid Gamer ID."});
     const key = Deno.env.get("WHITEOUT_STATS_API_KEY");
     if (!key) return json(503, { error: "Whiteout Stats API key has not been configured." });
     // The provider, state, board and limit are fixed/allowlisted; credentials never reach the browser.
-    const path = intel ? intelPaths[board] : "/ranks?limit=100&board=" + board;
-    const upstream = await fetch("https://api.whiteoutstats.com/v1/states/3915" + path, {
+    const rankBoard=board==="advanced_alliance_list"?"alliance_power":board==="advanced_player_list"?"personal_power":board;
+    const path = board==="advanced_roster" ? "/alliances/3915/"+encodeURIComponent(tag)+"?include=info,roster"
+      : board==="advanced_player" ? "/players/"+id+"?include=base,heroes,ranks,chief_gear,troops"
+      : board==="advanced_power" ? "/players/"+id+"/stats"
+      : "/states/3915"+(intel?intelPaths[board]:"/ranks?limit=100&board="+rankBoard);
+    const upstream = await fetch("https://api.whiteoutstats.com/v1" + path, {
       headers: { "Authorization": "Bearer " + key, "Accept": "application/json" },
       signal: AbortSignal.timeout(15000),
     });
@@ -100,15 +142,21 @@ Deno.serve(async (req) => {
       if (upstream.status === 404) return json(404, { error: "This data is not available for State 3915." });
       return json(502, { error: "Whiteout Stats did not return data. Check provider settings." });
     }
+    if (upstream.status===202) return json(409,{error:"Provider is still collecting this record. Try again shortly."});
     const raw = await upstream.json();
+    if (["advanced_roster","advanced_player","advanced_power"].includes(board)) {
+      const data=advancedData(board,raw,tag,id);
+      if (!data) return json(404,{error:"This player is not confirmed in State 3915."});
+      return json(200,{data,fetchedAt:new Date().toISOString(),source:"Whiteout Stats"});
+    }
     if (intel) return json(200, { data: intelligence(board, raw), fetchedAt: new Date().toISOString(), source: "Whiteout Stats" });
     // Documented row fields; tolerate named board wrappers but reject unknown shapes.
-    const candidate = raw.boards?.[board] ?? (Array.isArray(raw.boards) ? raw.boards.find((b: any) => b.key === board || b.board === board) : undefined)
+    const candidate = raw.boards?.[rankBoard] ?? (Array.isArray(raw.boards) ? raw.boards.find((b: any) => b.key === rankBoard || b.board === rankBoard) : undefined)
       ?? raw.board ?? raw;
     const list = Array.isArray(candidate) ? candidate : candidate.rows ?? candidate.ranks ?? candidate.entries ?? candidate.leaderboard ?? raw.rows ?? raw.ranks;
     if (!Array.isArray(list)) return json(502, { error: "Provider leaderboard format was not recognized." });
     const rows = list.slice(0,100).flatMap((row: any, i: number) => {
-      const alliance = board.startsWith("alliance_");
+      const alliance = rankBoard.startsWith("alliance_");
       const id = alliance ? row.aid : row.chief_id;
       const name = alliance ? row.name : row.nick_name;
       const score = Number(row.score);
