@@ -5,12 +5,11 @@ import { Link } from "react-router-dom";
 import { supabase, errText, rpc } from "../../lib/supabase";
 import { ErrorLine } from "../../components/ui";
 import { StateIntelligence } from "./StateIntelligence";
+import { analyticsRequest } from "../../lib/analytics";
 
 const BOARDS = [
   ["personal_power", "Chief power"], ["kills", "Kills"], ["furnace", "Furnace"],
-  ["hero_total", "Hero power"], ["troop_power", "Troop power"], ["chief_gear", "Chief gear"],
-  ["chief_charm", "Chief charms"], ["pet_power", "Pet power"], ["labyrinth", "Labyrinth"],
-  ["alliance_power", "Alliance power"], ["alliance_kills", "Alliance kills"],
+  ["labyrinth", "Labyrinth"], ["alliance_power", "Alliance power"], ["alliance_kills", "Alliance kills"],
 ] as const;
 type Row = { rank: number; id: string | null; uid: string | null; name: string; tag: string | null; score: number };
 type Snapshot = { rows: Row[]; fetchedAt: string; source: string };
@@ -19,21 +18,14 @@ type Score = { user_id: string; ingame_name: string; alliance_tag: string | null
 const fmt = (n: number) => n.toLocaleString("en-US");
 
 async function fetchBoard(board: string): Promise<Snapshot> {
-  const { data, error } = await supabase.functions.invoke("state-analytics", { body: { board } });
-  if (error) {
-    let message = error.message;
-    if (error.context instanceof Response) {
-      try { message = (await error.context.json()).error ?? message; } catch { /* use default */ }
-    }
-    throw new Error(message);
-  }
+  const data = await analyticsRequest<Snapshot>({board});
   if (!data || !Array.isArray(data.rows)) throw new Error("Invalid analytics response.");
   return data as Snapshot;
 }
 
 export function StateAnalytics() {
   const { isAdmin } = useAuth();
-  const [mode, setMode] = useState<"boards" | "combined" | "svs" | "intelligence">("boards");
+  const [mode, setMode] = useState<"boards" | "combined" | "svs" | "intelligence">("intelligence");
   const [board, setBoard] = useState<string>("personal_power");
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [combined, setCombined] = useState<{ power: Snapshot; kills: Snapshot } | null>(null);
@@ -130,17 +122,19 @@ export function StateAnalytics() {
     {isAdmin && <Link to="/admin" className="admin-back">← ADMIN</Link>}
     <h1>State Analytics</h1>
     <p className="muted">Restricted to the Owner and individually approved accounts.</p>
+    {isAdmin && <p><Link to="/admin/advanced-intelligence">🔒 Advanced Intelligence (site admins only) →</Link></p>}
     <div className="card">
       <div className="row">
-        <button className={mode === "boards" ? "" : "secondary"} onClick={() => changeMode("boards")}>Leaderboards</button>
-        <button className={mode === "combined" ? "" : "secondary"} onClick={() => changeMode("combined")}>Combined ranking</button>
         <button className={mode === "intelligence" ? "" : "secondary"} onClick={() => changeMode("intelligence")}>State Intelligence</button>
+        <button className={mode === "boards" && !board.startsWith("alliance_") ? "" : "secondary"} onClick={() => {changeMode("boards");changeBoard("personal_power");}}>Leaderboards</button>
+        <button className={mode === "boards" && board.startsWith("alliance_") ? "" : "secondary"} onClick={() => {changeMode("boards");changeBoard("alliance_power");}}>Alliance comparisons</button>
+        <button className={mode === "combined" ? "" : "secondary"} onClick={() => changeMode("combined")}>Combined ranking</button>
         {isAdmin && <button className={mode === "svs" ? "" : "secondary"} onClick={() => changeMode("svs")}>SvS prep</button>}
       </div>
       {mode !== "intelligence" && <>
       <div className="row" style={{ marginTop: 14, alignItems: "end" }}>
         {mode === "boards" && <label>Ranking category<select value={board} onChange={e => changeBoard(e.target.value)}>
-          {BOARDS.map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+          {BOARDS.filter(([key])=>key.startsWith("alliance_")===board.startsWith("alliance_")).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
         </select></label>}
         {mode === "svs" && <label>SvS event<select value={event} onChange={e => {request.current++;setEvent(e.target.value);setScores([]);setErr("");setBusy(false);}}>
           {events.map(e => <option key={e.id} value={e.id}>{e.title}</option>)}

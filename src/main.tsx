@@ -10,6 +10,7 @@ import { GroupPage } from "./pages/leader/Group";
 import { AdminHome, Overview, Members, StateAlliances, Content, AuditHistory } from "./pages/admin/Admin";
 import { Roster, Groups, Capacity, Invitations, Cycles } from "./pages/admin/AdminTransfer";
 import { StateAnalytics } from "./pages/admin/StateAnalytics";
+import { AdvancedIntelligence } from "./pages/admin/AdvancedIntelligence";
 import { AdminSvs } from "./pages/admin/AdminSvs";
 import { AllianceDashboard } from "./pages/alliance/Alliance";
 import { OwnerPage } from "./pages/owner/Owner";
@@ -31,6 +32,7 @@ createRoot(document.getElementById("root")!).render(
           <Route path="/group" element={<Guard need="leader"><GroupPage /></Guard>} />
           <Route path="/alliance" element={<Guard need="member"><AllianceDashboard /></Guard>} />
           <Route path="/admin" element={admin(<AdminHome />)} />
+          <Route path="/admin/advanced-intelligence" element={admin(<AdvancedIntelligence />)} />
           <Route path="/admin/state-analytics" element={<Guard need="analytics"><StateAnalytics /></Guard>} />
           <Route path="/admin/transfer" element={admin(<Overview />)} />
           <Route path="/admin/state-settings" element={admin(<AdminSvs section="settings" />)} />
