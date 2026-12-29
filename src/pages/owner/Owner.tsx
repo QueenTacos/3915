@@ -1,3 +1,4 @@
+import PowerComparison from "./PowerComparison";
 import { useCallback, useEffect, useState } from "react";
 import { supabase, rpc, errText } from "../../lib/supabase";
 import { Layout, ErrorLine, useReason, utc, Modal } from "../../components/ui";
@@ -78,6 +79,10 @@ export function OwnerPage() {
   return (
     <Layout>
       <h1>Owner</h1><ErrorLine e={err} />
+      <details className="card" id="owner-comparison" open={window.location.hash==="#owner-comparison"}>
+        <summary style={{cursor:"pointer",fontWeight:700}}>State comparison · Top 100 activity</summary>
+        <PowerComparison />
+      </details>
       <AnalyticsAccess />
       <div className="card">
         <h2>Website registration</h2>
